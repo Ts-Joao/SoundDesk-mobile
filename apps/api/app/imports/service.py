@@ -1,29 +1,52 @@
-from app.core.exceptions import ResourceNotFoundException
+from app.core.exceptions import CustomException, ResourceNotFoundException
 from app.imports.schemas import PlaylistSchema, TrackSchema
 from app.providers.factory import ProviderFactory
 
 
 class ImportService:
-    def __int__(self):
-        pass
 
     @staticmethod
     def import_playlist(url: str) -> PlaylistSchema:
         try:
             provider = ProviderFactory.get_provider(url)
-        except ValueError as e:
-            raise ResourceNotFoundException(str(e))
+        except ValueError as exc:
+            raise ResourceNotFoundException(str(exc)) from exc
 
         if not provider.validate_url(url):
-            raise ResourceNotFoundException(f"Playlist url {url} not supported")
+            raise ResourceNotFoundException(
+                f"Playlist url {url} not supported"
+            )
 
-        data = provider.extract_playlist(url)
+        try:
+            data = provider.extract_playlist(url)
+        except ValueError as exc:
+            raise CustomException(
+                str(exc),
+                status_code=400,
+                code="PLAYLIST_EXTRACTION_ERROR",
+            ) from exc
 
         return PlaylistSchema(**data)
 
     @staticmethod
     def import_track(url: str) -> TrackSchema:
-        if not ProviderFactory.get_provider(url).validate_url(url):
-            raise ResourceNotFoundException("Track url {} not supported".format(url))
+        try:
+            provider = ProviderFactory.get_provider(url)
+        except ValueError as exc:
+            raise ResourceNotFoundException(str(exc)) from exc
 
-        return ProviderFactory.get_provider(url).extract_track(url)
+        if not provider.validate_url(url):
+            raise ResourceNotFoundException(
+                f"Track url {url} not supported"
+            )
+
+        try:
+            data = provider.extract_track(url)
+        except ValueError as exc:
+            raise CustomException(
+                str(exc),
+                status_code=400,
+                code="TRACK_EXTRACTION_ERROR",
+            ) from exc
+
+        return TrackSchema(**data)
