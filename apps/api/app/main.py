@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import APIRouter, FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from starlette import status
@@ -7,8 +7,12 @@ from starlette.responses import JSONResponse
 
 from app.core.config import settings
 from app.core.exceptions import CustomException
+from app.core.logging import logger
 from app.health.router import router as health_router
 from app.imports.router import router as imports_router
+from app.matching.router import router as matching_router
+from app.metadata.router import router as metadata_router
+from app.search.router import router as search_router
 
 app = FastAPI(
     title="SoundDesk mobile API",
@@ -19,8 +23,11 @@ api_router = APIRouter(prefix="/api")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
-    allow_credentials=True
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
+
 
 @app.exception_handler(CustomException)
 async def custom_exception_handler(request: Request, exc: CustomException):
@@ -30,13 +37,16 @@ async def custom_exception_handler(request: Request, exc: CustomException):
             "success": False,
             "error": {
                 "code": exc.code,
-                "message": exc.message
-            }
-        }
+                "message": exc.message,
+            },
+        },
     )
 
+
 @app.exception_handler(RequestValidationError)
-async def validation_exception_handler(request: Request, exc: RequestValidationError):
+async def validation_exception_handler(
+    request: Request, exc: RequestValidationError
+):
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
         content={
@@ -44,25 +54,33 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
             "error": {
                 "code": "VALIDATION_ERROR",
                 "message": "Parâmetros ou corpo da requisição inválidos",
-                "details": exc.errors()
-            }
-        }
+                "details": exc.errors(),
+            },
+        },
     )
 
+
 @app.exception_handler(Exception)
-async def global_unhandled_exception_handler(request: Request, exc: Exception):
+async def global_unhandled_exception_handler(
+    request: Request, exc: Exception
+):
+    logger.exception("Unhandled error on %s %s", request.method, request.url)
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={
             "success": False,
             "error": {
                 "code": "INTERNAL_SERVER_ERROR",
-                "message": "Ocorreu um erro inesperado no servidor."
-            }
-        }
+                "message": "Ocorreu um erro inesperado no servidor.",
+            },
+        },
     )
 
+
 api_router.include_router(health_router)
+api_router.include_router(search_router)
+api_router.include_router(metadata_router)
+api_router.include_router(matching_router)
 api_router.include_router(imports_router)
 
 app.include_router(api_router)
