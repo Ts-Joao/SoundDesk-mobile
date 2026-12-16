@@ -1,78 +1,58 @@
+import json
 import re
 from typing import Any, Dict, List
 from urllib.parse import urlparse
 
 import requests
-import spotipy
-from spotipy import SpotifyClientCredentials
 
 from app.core.config import settings
 from app.core.exceptions import (
     ExternalServiceException,
-    ServiceConfigurationException,
+    ResourceNotFoundException,
 )
+from app.core.media_utils import to_int_duration
+from app.core.schemas import normalize_url
 from app.matching.service import YoutubeMatchingService
 from app.providers.base import ImportProvider
 
 _SHORT_DOMAINS = ("spotify.link", "spoti.fi")
 _SPOTIFY_URI_RE = re.compile(r"^spotify:(track|playlist):([A-Za-z0-9]+)$")
 _SPOTIFY_PATH_RE = re.compile(
-    r"/(?:intl-[a-z-]+/)?(track|playlist)/([A-Za-z0-9]+)"
+    r"/(?:intl-[a-z0-9-]+/)?(track|playlist)/([A-Za-z0-9]+)"
+)
+_EMBED_SCRIPT_RE = re.compile(
+    r'<script\s+id="(?:resource|__NEXT_DATA__|session)"\s+'
+    r'type="application/json">(.*?)</script>',
+    re.DOTALL,
 )
 
 
-class SpotifyProvider(ImportProvider):
-    def __init__(
-        self,
-        spotify_client: Any = None,
-        matcher: YoutubeMatchingService | None = None,
-    ):
-        self._spotify = spotify_client
-        self.matcher = matcher or YoutubeMatchingService()
+class SpotifyHttpClient:
+    """HTTP client for resolving short links and fetching Spotify Embed."""
 
-    @property
-    def spotify(self) -> Any:
-        if self._spotify is None:
-            client_id = settings.SPOTIPY_CLIENT_ID.strip()
-            client_secret = settings.SPOTIPY_CLIENT_SECRET.strip()
-            if not client_id or not client_secret:
-                raise ServiceConfigurationException(
-                    "Credenciais do Spotify (SPOTIPY_CLIENT_ID / "
-                    "SPOTIPY_CLIENT_SECRET) não configuradas."
-                )
-            self._spotify = spotipy.Spotify(
-                auth_manager=SpotifyClientCredentials(
-                    client_id=client_id,
-                    client_secret=client_secret,
-                )
-            )
-        return self._spotify
+    def __init__(self, session: requests.Session | None = None):
+        self.session = session or requests.Session()
+        self.session.headers.update(
+            {
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/120.0.0.0 Safari/537.36"
+                ),
+                "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
+            }
+        )
 
-    def validate_url(self, url: str) -> bool:
-        cleaned = (url or "").strip()
-        if not cleaned:
-            return False
-        if _SPOTIFY_URI_RE.match(cleaned):
-            return True
-        parsed = urlparse(cleaned)
-        domain = parsed.netloc.lower()
-        if any(short in domain for short in _SHORT_DOMAINS):
-            return True
-        if "spotify.com" in domain:
-            return bool(_SPOTIFY_PATH_RE.search(parsed.path))
-        return False
-
-    @staticmethod
-    def _resolve_short_link(url: str) -> str:
-        parsed = urlparse(url.strip())
-        domain = parsed.netloc.lower()
+    def resolve_short_link(self, url: str) -> str:
+        normalized = normalize_url(url)
+        domain = urlparse(normalized).netloc.lower()
         if not any(short in domain for short in _SHORT_DOMAINS):
-            return url.strip()
+            return normalized
 
         timeout = settings.HTTP_TIMEOUT_SECONDS
         try:
-            response = requests.head(
-                url,
+            response = self.session.head(
+                normalized,
                 allow_redirects=True,
                 timeout=timeout,
             )
@@ -85,17 +65,65 @@ class SpotifyProvider(ImportProvider):
             pass
 
         try:
-            with requests.get(
-                url,
+            with self.session.get(
+                normalized,
                 allow_redirects=True,
                 stream=True,
                 timeout=timeout,
             ) as response:
-                return response.url or url
+                return response.url or normalized
         except requests.RequestException as exc:
             raise ExternalServiceException(
                 f"Erro ao resolver link encurtado do Spotify: {exc}"
             ) from exc
+
+    def fetch_embed_html(self, resource_type: str, resource_id: str) -> str:
+        embed_url = f"https://open.spotify.com/embed/{resource_type}/{resource_id}"
+        try:
+            response = self.session.get(
+                embed_url,
+                timeout=settings.HTTP_TIMEOUT_SECONDS,
+            )
+        except requests.RequestException as exc:
+            raise ExternalServiceException(
+                f"Erro ao acessar Spotify Embed: {exc}"
+            ) from exc
+
+        if response.status_code == 404:
+            raise ResourceNotFoundException(
+                f"{resource_type.capitalize()} não encontrada no Spotify."
+            )
+        if response.status_code != 200:
+            raise ExternalServiceException(
+                f"Falha ao acessar Spotify Embed (Status {response.status_code})."
+            )
+        return response.text
+
+
+class SpotifyProvider(ImportProvider):
+    """Extracts Spotify playlists/tracks via Embed and matches on YouTube."""
+
+    def __init__(
+        self,
+        http_client: SpotifyHttpClient | None = None,
+        matcher: YoutubeMatchingService | None = None,
+    ):
+        self.client = http_client or SpotifyHttpClient()
+        self.matcher = matcher or YoutubeMatchingService()
+
+    def validate_url(self, url: str) -> bool:
+        cleaned = normalize_url(url)
+        if not cleaned:
+            return False
+        if _SPOTIFY_URI_RE.match(cleaned):
+            return True
+        parsed = urlparse(cleaned)
+        domain = parsed.netloc.lower()
+        if any(short in domain for short in _SHORT_DOMAINS):
+            return True
+        if "spotify.com" in domain:
+            return bool(_SPOTIFY_PATH_RE.search(parsed.path))
+        return False
 
     @staticmethod
     def _extract_spotify_id(url: str, expected_type: str) -> str:
@@ -122,57 +150,113 @@ class SpotifyProvider(ImportProvider):
         return res_id
 
     @staticmethod
-    def _format_spotify_track(track: Dict[str, Any]) -> Dict[str, Any]:
-        artists = [
-            a.get("name", "").strip()
-            for a in (track.get("artists") or [])
-            if isinstance(a, dict) and a.get("name")
-        ]
-        artist_str = ", ".join(artists) if artists else None
+    def _parse_embed_entity(html_content: str) -> Dict[str, Any]:
+        match = _EMBED_SCRIPT_RE.search(html_content)
+        if not match:
+            raise ExternalServiceException(
+                "Não foi possível processar os metadados do Spotify Embed."
+            )
+        try:
+            data = json.loads(match.group(1))
+        except json.JSONDecodeError as exc:
+            raise ExternalServiceException(
+                "Erro ao decodificar os dados JSON do Spotify Embed."
+            ) from exc
 
-        duration_ms = track.get("duration_ms")
+        if "props" in data:
+            return (
+                data.get("props", {})
+                .get("pageProps", {})
+                .get("state", {})
+                .get("data", {})
+                .get("entity", {})
+            )
+        return data
+
+    @staticmethod
+    def _extract_cover(
+        entity: Dict[str, Any],
+        fallback: str | None = None,
+    ) -> str | None:
+        cover_sources = (
+            entity.get("coverArt") or entity.get("coverart") or {}
+        ).get("sources") or []
+        if cover_sources and isinstance(cover_sources[0], dict):
+            if cover_sources[0].get("url"):
+                return cover_sources[0]["url"]
+
+        visual_images = (entity.get("visualIdentity") or {}).get("image") or []
+        valid_images = [
+            img
+            for img in visual_images
+            if isinstance(img, dict) and img.get("url")
+        ]
+        if valid_images:
+            best = max(
+                valid_images,
+                key=lambda img: img.get("maxWidth") or 0,
+            )
+            return best["url"]
+
+        return entity.get("displayImage") or fallback
+
+    @staticmethod
+    def _extract_artists(item: Dict[str, Any]) -> str | None:
+        artists = item.get("artists")
+        if isinstance(artists, list) and artists:
+            names = [
+                a.get("name", "").strip()
+                for a in artists
+                if isinstance(a, dict) and a.get("name")
+            ]
+            if names:
+                return ", ".join(names)
+
+        subtitle = item.get("subtitle")
+        if isinstance(subtitle, str) and subtitle.strip():
+            # Spotify embed separates artists using non-breaking spaces.
+            return re.sub(r"\s+", " ", subtitle.replace("\xa0", " ")).strip()
+
+        return None
+
+    @classmethod
+    def _format_embed_track(
+        cls,
+        item: Dict[str, Any],
+        fallback_cover: str | None = None,
+    ) -> Dict[str, Any] | None:
+        title = item.get("title") or item.get("name")
+        if not title:
+            return None
+
+        raw_uri = item.get("uri") or ""
+        track_id = item.get("id") or (
+            raw_uri.split(":")[-1] if ":" in raw_uri else None
+        )
+        duration_ms = item.get("duration")
         duration_sec = (
-            int(round(duration_ms / 1000))
+            to_int_duration(duration_ms / 1000)
             if isinstance(duration_ms, (int, float)) and duration_ms >= 0
             else None
         )
-
-        images = (track.get("album") or {}).get("images") or []
-        thumbnail_url = images[0].get("url") if images else None
-
-        track_id = track.get("id")
-        external_urls = track.get("external_urls") or {}
-        original_url = external_urls.get("spotify") or (
+        original_url = (
             f"https://open.spotify.com/track/{track_id}" if track_id else None
         )
 
         return {
             "id": track_id,
-            "title": track.get("name"),
-            "artist": artist_str,
+            "title": title,
+            "artist": cls._extract_artists(item),
             "duration": duration_sec,
-            "thumbnail_url": thumbnail_url,
+            "thumbnail_url": cls._extract_cover(item, fallback=fallback_cover),
             "original_url": original_url,
         }
 
-    def extract_track(self, url: str) -> Dict[str, Any]:
-        resolved_url = self._resolve_short_link(url)
-        track_id = self._extract_spotify_id(resolved_url, "track")
-
-        try:
-            track = self.spotify.track(track_id)
-        except Exception as exc:
-            raise ExternalServiceException(
-                f"Erro ao extrair faixa do Spotify: {exc}"
-            ) from exc
-
-        base_track = self._format_spotify_track(track)
-        match = self.matcher.match_track(
-            title=base_track["title"] or "",
-            artist=base_track["artist"],
-            duration=base_track["duration"],
-        )
-
+    @staticmethod
+    def _enrich_with_match(
+        base_track: Dict[str, Any],
+        match: Any,
+    ) -> Dict[str, Any]:
         return {
             **base_track,
             "source": "spotify",
@@ -184,46 +268,52 @@ class SpotifyProvider(ImportProvider):
             "search_query": match.query,
         }
 
+    def extract_track(self, url: str) -> Dict[str, Any]:
+        resolved_url = self.client.resolve_short_link(url)
+        track_id = self._extract_spotify_id(resolved_url, "track")
+        html_content = self.client.fetch_embed_html("track", track_id)
+        entity = self._parse_embed_entity(html_content)
+
+        base_track = self._format_embed_track(entity)
+        if not base_track:
+            raise ResourceNotFoundException(
+                "Faixa não encontrada no Spotify Embed."
+            )
+
+        if not base_track["id"]:
+            base_track["id"] = track_id
+            base_track["original_url"] = (
+                f"https://open.spotify.com/track/{track_id}"
+            )
+
+        match = self.matcher.match_track(
+            title=base_track["title"] or "",
+            artist=base_track["artist"],
+            duration=base_track["duration"],
+        )
+
+        return self._enrich_with_match(base_track, match)
+
     def extract_playlist(self, url: str) -> Dict[str, Any]:
-        resolved_url = self._resolve_short_link(url)
+        resolved_url = self.client.resolve_short_link(url)
         playlist_id = self._extract_spotify_id(resolved_url, "playlist")
+        html_content = self.client.fetch_embed_html("playlist", playlist_id)
+        entity = self._parse_embed_entity(html_content)
 
-        try:
-            playlist_data = self.spotify.playlist(playlist_id)
-        except Exception as exc:
-            raise ExternalServiceException(
-                f"Erro ao extrair playlist do Spotify: {exc}"
-            ) from exc
+        playlist_title = (
+            entity.get("title") or entity.get("name") or "Playlist sem nome"
+        )
+        playlist_desc = entity.get("description") or ""
+        cover_url = self._extract_cover(entity)
 
+        raw_items = entity.get("tracks") or entity.get("trackList") or []
         raw_tracks: List[Dict[str, Any]] = []
-        results = playlist_data.get("tracks")
-
-        try:
-            while results:
-                for item in results.get("items") or []:
-                    if not isinstance(item, dict):
-                        continue
-                    track = item.get("track")
-                    if not isinstance(track, dict):
-                        continue
-                    if track.get("is_local"):
-                        continue
-                    track_type = track.get("type")
-                    if track_type and track_type != "track":
-                        continue
-                    if not track.get("name") or not track.get("id"):
-                        continue
-
-                    raw_tracks.append(self._format_spotify_track(track))
-
-                if results.get("next"):
-                    results = self.spotify.next(results)
-                else:
-                    break
-        except Exception as exc:
-            raise ExternalServiceException(
-                f"Erro ao paginar faixas da playlist do Spotify: {exc}"
-            ) from exc
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            formatted = self._format_embed_track(item, fallback_cover=cover_url)
+            if formatted:
+                raw_tracks.append(formatted)
 
         matches = self.matcher.match_tracks_batch(raw_tracks)
 
@@ -232,41 +322,17 @@ class SpotifyProvider(ImportProvider):
         for base_track, match in zip(raw_tracks, matches):
             if match.matched:
                 matched_count += 1
-            enriched_tracks.append(
-                {
-                    **base_track,
-                    "source": "spotify",
-                    "source_url": match.youtube_url,
-                    "youtube_url": match.youtube_url,
-                    "video_id": match.video_id,
-                    "matched": match.matched,
-                    "match_score": match.score,
-                    "search_query": match.query,
-                }
-            )
+            enriched_tracks.append(self._enrich_with_match(base_track, match))
 
-        playlist_images = playlist_data.get("images") or []
-        cover_url = (
-            playlist_images[0].get("url")
-            if playlist_images
-            else (
-                enriched_tracks[0].get("thumbnail_url")
-                if enriched_tracks
-                else None
-            )
-        )
-
-        external_playlist_url = (
-            (playlist_data.get("external_urls") or {}).get("spotify")
-            or f"https://open.spotify.com/playlist/{playlist_id}"
-        )
+        if not cover_url and enriched_tracks:
+            cover_url = enriched_tracks[0].get("thumbnail_url")
 
         return {
-            "name": playlist_data.get("name") or "Playlist sem nome",
-            "description": playlist_data.get("description") or "",
+            "name": playlist_title,
+            "description": playlist_desc,
             "cover_url": cover_url,
             "source": "spotify",
-            "source_url": external_playlist_url,
+            "source_url": f"https://open.spotify.com/playlist/{playlist_id}",
             "total_tracks": len(enriched_tracks),
             "matched_tracks": matched_count,
             "tracks": enriched_tracks,
