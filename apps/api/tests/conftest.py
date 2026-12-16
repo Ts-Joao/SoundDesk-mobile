@@ -2,7 +2,17 @@ import asyncio
 import json
 from typing import Any, Dict, Tuple
 
+import pytest
+
+from app.core.security import rate_limiter
 from app.main import app
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter():
+    rate_limiter.reset()
+    yield
+    rate_limiter.reset()
 
 
 def asgi_request(
@@ -10,16 +20,32 @@ def asgi_request(
     path: str,
     query: str = "",
     json_body: Dict[str, Any] | None = None,
+    raw_body: bytes | None = None,
+    omit_content_length: bool = False,
+    client: Tuple[str, int] = ("127.0.0.1", 12345),
+    extra_headers: Dict[str, str] | None = None,
 ) -> Tuple[int, Dict[str, str], bytes]:
     """Invoke the FastAPI ASGI app directly without needing httpx."""
 
     async def _run() -> Tuple[int, Dict[str, str], bytes]:
         headers = []
-        raw_body = b""
-        if json_body is not None:
-            raw_body = json.dumps(json_body).encode("utf-8")
+        body_bytes = b""
+        if raw_body is not None:
+            body_bytes = raw_body
             headers.append((b"content-type", b"application/json"))
-            headers.append((b"content-length", str(len(raw_body)).encode()))
+        elif json_body is not None:
+            body_bytes = json.dumps(json_body).encode("utf-8")
+            headers.append((b"content-type", b"application/json"))
+
+        if body_bytes and not omit_content_length:
+            headers.append(
+                (b"content-length", str(len(body_bytes)).encode("latin1"))
+            )
+
+        for key, val in (extra_headers or {}).items():
+            headers.append(
+                (key.lower().encode("latin1"), val.encode("latin1"))
+            )
 
         scope = {
             "type": "http",
@@ -31,6 +57,7 @@ def asgi_request(
             "raw_path": path.encode("utf-8"),
             "query_string": query.encode("utf-8"),
             "headers": headers,
+            "client": client,
             "server": ("testserver", 80),
         }
 
@@ -43,7 +70,7 @@ def asgi_request(
                 sent = True
                 return {
                     "type": "http.request",
-                    "body": raw_body,
+                    "body": body_bytes,
                     "more_body": False,
                 }
             await done_event.wait()
