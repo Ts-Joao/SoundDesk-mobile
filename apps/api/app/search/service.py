@@ -2,6 +2,7 @@ from typing import List
 
 import yt_dlp
 
+from app.core.config import settings
 from app.core.exceptions import CustomException, ExternalServiceException
 from app.core.media_utils import extract_thumbnail, to_int_duration
 from app.search.schemas import SearchResponse, SearchTrackItem
@@ -19,6 +20,14 @@ class SearchService:
                 status_code=422,
                 code="VALIDATION_ERROR",
             )
+        if len(cleaned) > 200:
+            raise CustomException(
+                message="O parâmetro de busca 'q' excede 200 caracteres.",
+                status_code=422,
+                code="VALIDATION_ERROR",
+            )
+
+        safe_limit = max(1, min(limit, settings.SEARCH_MAX_RESULTS))
 
         ydl_opts = {
             "quiet": True,
@@ -26,12 +35,13 @@ class SearchService:
             "extract_flat": True,
             "skip_download": True,
             "ignoreerrors": True,
+            "socket_timeout": settings.YTDLP_TIMEOUT_SECONDS,
         }
 
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(
-                    f"ytsearch{limit}:{cleaned}",
+                    f"ytsearch{safe_limit}:{cleaned}",
                     download=False,
                 )
         except Exception as exc:
@@ -61,10 +71,12 @@ class SearchService:
                     or f"https://www.youtube.com/watch?v={video_id}",
                 )
             )
+            if len(results) >= safe_limit:
+                break
 
         return SearchResponse(
             query=cleaned,
-            limit=limit,
+            limit=safe_limit,
             total=len(results),
             results=results,
         )

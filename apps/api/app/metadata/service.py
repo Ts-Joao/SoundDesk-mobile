@@ -2,6 +2,7 @@ import re
 
 import yt_dlp
 
+from app.core.config import settings
 from app.core.exceptions import (
     CustomException,
     ExternalServiceException,
@@ -46,6 +47,7 @@ class MetadataService:
             "no_warnings": True,
             "skip_download": True,
             "format": "bestaudio/best",
+            "socket_timeout": settings.YTDLP_TIMEOUT_SECONDS,
         }
 
         try:

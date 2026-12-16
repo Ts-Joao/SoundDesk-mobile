@@ -62,8 +62,9 @@ class YoutubeMatchingService:
         max_workers: int | None = None,
         min_score: float | None = None,
     ):
-        self.max_results = max_results or settings.MATCH_SEARCH_RESULTS
-        self.max_workers = max_workers or settings.MATCH_MAX_WORKERS
+        raw_results = max_results or settings.MATCH_SEARCH_RESULTS
+        self.max_results = max(1, min(raw_results, 10))
+        self.max_workers = max(1, min(max_workers or settings.MATCH_MAX_WORKERS, 10))
         self.min_score = (
             settings.MATCH_MIN_SCORE if min_score is None else min_score
         )
@@ -84,6 +85,7 @@ class YoutubeMatchingService:
             "extract_flat": True,
             "skip_download": True,
             "ignoreerrors": True,
+            "socket_timeout": settings.YTDLP_TIMEOUT_SECONDS,
         }
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             result = ydl.extract_info(

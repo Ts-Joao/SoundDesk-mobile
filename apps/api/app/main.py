@@ -8,6 +8,10 @@ from starlette.responses import JSONResponse
 from app.core.config import settings
 from app.core.exceptions import CustomException
 from app.core.logging import logger
+from app.core.security import (
+    RequestSizeLimitMiddleware,
+    SecurityHeadersMiddleware,
+)
 from app.health.router import router as health_router
 from app.imports.router import router as imports_router
 from app.matching.router import router as matching_router
@@ -17,22 +21,29 @@ from app.search.router import router as search_router
 app = FastAPI(
     title="SoundDesk mobile API",
     version="1.0.0",
+    docs_url="/docs" if settings.DOCS_ENABLED else None,
+    redoc_url="/redoc" if settings.DOCS_ENABLED else None,
+    openapi_url="/openapi.json" if settings.DOCS_ENABLED else None,
 )
 api_router = APIRouter(prefix="/api")
 
+allow_all_origins = "*" in settings.CORS_ORIGINS
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_credentials=not allow_all_origins,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "Accept"],
 )
+app.add_middleware(RequestSizeLimitMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
 
 
 @app.exception_handler(CustomException)
 async def custom_exception_handler(request: Request, exc: CustomException):
     return JSONResponse(
         status_code=exc.status_code,
+        headers=exc.headers,
         content={
             "success": False,
             "error": {

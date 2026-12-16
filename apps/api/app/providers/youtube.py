@@ -1,9 +1,15 @@
 from typing import Any, Dict
+from urllib.parse import urlparse
 
 import yt_dlp
 
+from app.core.config import settings
 from app.core.media_utils import extract_thumbnail, to_int_duration
+from app.core.schemas import normalize_url
+from app.core.security import validate_external_url
 from app.providers.base import ImportProvider
+
+_YOUTUBE_DOMAINS = ("youtube.com", "youtu.be")
 
 
 class YoutubeProvider(ImportProvider):
@@ -13,10 +19,27 @@ class YoutubeProvider(ImportProvider):
             "skip_download": True,
             "no_warnings": True,
             "extract_flat": False,
+            "socket_timeout": settings.YTDLP_TIMEOUT_SECONDS,
         }
 
     def validate_url(self, url: str) -> bool:
-        return "v=" in url or "list=" in url or "youtu.be/" in url
+        cleaned = normalize_url(url)
+        valid, _ = validate_external_url(
+            cleaned, allowed_domains=_YOUTUBE_DOMAINS
+        )
+        if not valid:
+            return False
+        parsed = urlparse(cleaned)
+        host = (parsed.hostname or "").lower()
+        if host == "youtu.be":
+            return len(parsed.path.strip("/")) > 0
+        return (
+            "v=" in parsed.query
+            or "list=" in parsed.query
+            or "/shorts/" in parsed.path
+            or "/watch" in parsed.path
+            or "/playlist" in parsed.path
+        )
 
     def extract_track(self, url: str) -> Dict[str, Any]:
         try:
@@ -40,6 +63,7 @@ class YoutubeProvider(ImportProvider):
                         "Não foi possível extrair os dados da playlist."
                     )
 
+                max_tracks = settings.IMPORT_MAX_PLAYLIST_TRACKS
                 tracks = []
                 for track in playlist_info.get("entries", []):
                     if not track or not isinstance(track, dict):
@@ -74,6 +98,8 @@ class YoutubeProvider(ImportProvider):
                     formatted_track = self._format_track_data(track)
                     if formatted_track:
                         tracks.append(formatted_track)
+                        if len(tracks) >= max_tracks:
+                            break
 
                 cover_url = extract_thumbnail(playlist_info) or (
                     tracks[0].get("thumbnail_url") if tracks else None

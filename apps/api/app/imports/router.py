@@ -1,11 +1,19 @@
-from fastapi import APIRouter, Body, Query
+from fastapi import APIRouter, Body, Depends, Query
 from starlette import status
 
+from app.core.config import settings
 from app.core.schemas import UrlPayload, resolve_request_url
+from app.core.security import rate_limit
 from app.imports.schemas import PlaylistSchema, TrackSchema
 from app.imports.service import ImportService
 
-router = APIRouter(prefix="/imports", tags=["imports"])
+router = APIRouter(
+    prefix="/imports",
+    tags=["imports"],
+    dependencies=[
+        Depends(rate_limit("imports", lambda: settings.RATE_LIMIT_IMPORTS))
+    ],
+)
 
 
 @router.post(

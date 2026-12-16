@@ -1,9 +1,17 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from app.core.config import settings
+from app.core.security import rate_limit
 from app.matching.schemas import MatchRequest, MatchResult
 from app.matching.service import YoutubeMatchingService
 
-router = APIRouter(prefix="/matching", tags=["Matching"])
+router = APIRouter(
+    prefix="/matching",
+    tags=["Matching"],
+    dependencies=[
+        Depends(rate_limit("matching", lambda: settings.RATE_LIMIT_MATCHING))
+    ],
+)
 
 
 @router.post("", response_model=MatchResult)

@@ -4,9 +4,9 @@ from pydantic import BaseModel, Field
 
 
 class MatchRequest(BaseModel):
-    title: str = Field(..., min_length=1)
-    artist: str | None = None
-    duration: int | None = None
+    title: str = Field(..., min_length=1, max_length=300)
+    artist: str | None = Field(default=None, max_length=300)
+    duration: int | None = Field(default=None, ge=0, le=86400)
 
 
 class MatchCandidate(BaseModel):

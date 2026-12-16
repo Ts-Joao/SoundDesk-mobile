@@ -1,9 +1,17 @@
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
+from app.core.config import settings
+from app.core.security import rate_limit
 from app.metadata.schemas import YoutubeMetadataResponse
 from app.metadata.service import MetadataService
 
-router = APIRouter(prefix="/metadata", tags=["Metadata"])
+router = APIRouter(
+    prefix="/metadata",
+    tags=["Metadata"],
+    dependencies=[
+        Depends(rate_limit("metadata", lambda: settings.RATE_LIMIT_METADATA))
+    ],
+)
 
 
 @router.get(

@@ -7,15 +7,18 @@ import requests
 
 from app.core.config import settings
 from app.core.exceptions import (
+    CustomException,
     ExternalServiceException,
     ResourceNotFoundException,
 )
 from app.core.media_utils import to_int_duration
 from app.core.schemas import normalize_url
+from app.core.security import host_matches_domain, validate_external_url
 from app.matching.service import YoutubeMatchingService
 from app.providers.base import ImportProvider
 
 _SHORT_DOMAINS = ("spotify.link", "spoti.fi")
+_ALLOWED_SPOTIFY_DOMAINS = ("spotify.com", "spotify.link", "spoti.fi")
 _SPOTIFY_URI_RE = re.compile(r"^spotify:(track|playlist):([A-Za-z0-9]+)$")
 _SPOTIFY_PATH_RE = re.compile(
     r"/(?:intl-[a-z0-9-]+/)?(track|playlist)/([A-Za-z0-9]+)"
@@ -45,37 +48,58 @@ class SpotifyHttpClient:
 
     def resolve_short_link(self, url: str) -> str:
         normalized = normalize_url(url)
-        domain = urlparse(normalized).netloc.lower()
-        if not any(short in domain for short in _SHORT_DOMAINS):
+        if _SPOTIFY_URI_RE.match(normalized):
+            return normalized
+
+        valid, reason = validate_external_url(
+            normalized, allowed_domains=_ALLOWED_SPOTIFY_DOMAINS
+        )
+        if not valid:
+            raise CustomException(reason, status_code=400, code="UNSUPPORTED_URL")
+
+        hostname = urlparse(normalized).hostname
+        if not host_matches_domain(hostname, _SHORT_DOMAINS):
             return normalized
 
         timeout = settings.HTTP_TIMEOUT_SECONDS
+        final_url = ""
         try:
             response = self.session.head(
                 normalized,
                 allow_redirects=True,
                 timeout=timeout,
             )
-            if response.url and not any(
-                short in urlparse(response.url).netloc.lower()
-                for short in _SHORT_DOMAINS
+            if response.url and not host_matches_domain(
+                urlparse(response.url).hostname, _SHORT_DOMAINS
             ):
-                return response.url
+                final_url = response.url
         except requests.RequestException:
             pass
 
-        try:
-            with self.session.get(
-                normalized,
-                allow_redirects=True,
-                stream=True,
-                timeout=timeout,
-            ) as response:
-                return response.url or normalized
-        except requests.RequestException as exc:
-            raise ExternalServiceException(
-                f"Erro ao resolver link encurtado do Spotify: {exc}"
-            ) from exc
+        if not final_url:
+            try:
+                with self.session.get(
+                    normalized,
+                    allow_redirects=True,
+                    stream=True,
+                    timeout=timeout,
+                ) as response:
+                    final_url = response.url or normalized
+            except requests.RequestException as exc:
+                raise ExternalServiceException(
+                    f"Erro ao resolver link encurtado do Spotify: {exc}"
+                ) from exc
+
+        valid_target, target_reason = validate_external_url(
+            final_url, allowed_domains=("spotify.com",)
+        )
+        if not valid_target:
+            raise CustomException(
+                f"Redirecionamento inválido do Spotify: {target_reason}",
+                status_code=400,
+                code="UNSUPPORTED_URL",
+            )
+        return final_url
 
     def fetch_embed_html(self, resource_type: str, resource_id: str) -> str:
         embed_url = f"https://open.spotify.com/embed/{resource_type}/{resource_id}"
@@ -117,13 +141,15 @@ class SpotifyProvider(ImportProvider):
             return False
         if _SPOTIFY_URI_RE.match(cleaned):
             return True
+        valid, _ = validate_external_url(
+            cleaned, allowed_domains=_ALLOWED_SPOTIFY_DOMAINS
+        )
+        if not valid:
+            return False
         parsed = urlparse(cleaned)
-        domain = parsed.netloc.lower()
-        if any(short in domain for short in _SHORT_DOMAINS):
+        if host_matches_domain(parsed.hostname, _SHORT_DOMAINS):
             return True
-        if "spotify.com" in domain:
-            return bool(_SPOTIFY_PATH_RE.search(parsed.path))
-        return False
+        return bool(_SPOTIFY_PATH_RE.search(parsed.path))
 
     @staticmethod
     def _extract_spotify_id(url: str, expected_type: str) -> str:
@@ -307,6 +333,7 @@ class SpotifyProvider(ImportProvider):
         cover_url = self._extract_cover(entity)
 
         raw_items = entity.get("tracks") or entity.get("trackList") or []
+        max_tracks = settings.IMPORT_MAX_PLAYLIST_TRACKS
         raw_tracks: List[Dict[str, Any]] = []
         for item in raw_items:
             if not isinstance(item, dict):
@@ -314,6 +341,8 @@ class SpotifyProvider(ImportProvider):
             formatted = self._format_embed_track(item, fallback_cover=cover_url)
             if formatted:
                 raw_tracks.append(formatted)
+                if len(raw_tracks) >= max_tracks:
+                    break
 
         matches = self.matcher.match_tracks_batch(raw_tracks)
 
