@@ -3,6 +3,8 @@ services:
     build:
       context: ./apps/api
       dockerfile: Dockerfile
+    env_file:
+      - ./apps/api/.env
     container_name: api
     ports:
       - "8000:8000"
