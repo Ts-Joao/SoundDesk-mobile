@@ -1,5 +1,6 @@
 from urllib.parse import urlparse
 
+from app.core.schemas import normalize_url
 from app.providers.base import ImportProvider
 from app.providers.spotify import SpotifyProvider
 from app.providers.youtube import YoutubeProvider
@@ -9,7 +10,7 @@ class ProviderFactory:
 
     @staticmethod
     def get_provider(url: str) -> ImportProvider:
-        cleaned = (url or "").strip()
+        cleaned = normalize_url(url)
         parsed_url = urlparse(cleaned)
         domain = parsed_url.netloc.lower()
         scheme = parsed_url.scheme.lower()

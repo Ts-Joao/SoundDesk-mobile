@@ -16,15 +16,6 @@ class ResourceNotFoundException(CustomException):
         super().__init__(message=message, status_code=404, code="NOT_FOUND")
 
 
-class ServiceConfigurationException(CustomException):
-    def __init__(self, message: str = "Service is not configured"):
-        super().__init__(
-            message=message,
-            status_code=503,
-            code="SERVICE_NOT_CONFIGURED",
-        )
-
-
 class ExternalServiceException(CustomException):
     def __init__(self, message: str = "External service error"):
         super().__init__(

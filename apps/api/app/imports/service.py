@@ -1,24 +1,42 @@
-from app.core.exceptions import CustomException, ResourceNotFoundException
+from typing import Tuple
+
+from app.core.exceptions import CustomException
+from app.core.schemas import normalize_url
 from app.imports.schemas import PlaylistSchema, TrackSchema
+from app.providers.base import ImportProvider
 from app.providers.factory import ProviderFactory
 
 
 class ImportService:
 
     @staticmethod
-    def import_playlist(url: str) -> PlaylistSchema:
+    def _resolve_provider(
+        url: str, resource_label: str
+    ) -> Tuple[ImportProvider, str]:
+        normalized = normalize_url(url)
         try:
-            provider = ProviderFactory.get_provider(url)
+            provider = ProviderFactory.get_provider(normalized)
         except ValueError as exc:
-            raise ResourceNotFoundException(str(exc)) from exc
+            raise CustomException(
+                str(exc),
+                status_code=400,
+                code="UNSUPPORTED_URL",
+            ) from exc
 
-        if not provider.validate_url(url):
-            raise ResourceNotFoundException(
-                f"Playlist url {url} not supported"
+        if not provider.validate_url(normalized):
+            raise CustomException(
+                f"{resource_label} url {url} not supported",
+                status_code=400,
+                code="UNSUPPORTED_URL",
             )
 
+        return provider, normalized
+
+    @classmethod
+    def import_playlist(cls, url: str) -> PlaylistSchema:
+        provider, normalized = cls._resolve_provider(url, "Playlist")
         try:
-            data = provider.extract_playlist(url)
+            data = provider.extract_playlist(normalized)
         except ValueError as exc:
             raise CustomException(
                 str(exc),
@@ -28,20 +46,11 @@ class ImportService:
 
         return PlaylistSchema(**data)
 
-    @staticmethod
-    def import_track(url: str) -> TrackSchema:
+    @classmethod
+    def import_track(cls, url: str) -> TrackSchema:
+        provider, normalized = cls._resolve_provider(url, "Track")
         try:
-            provider = ProviderFactory.get_provider(url)
-        except ValueError as exc:
-            raise ResourceNotFoundException(str(exc)) from exc
-
-        if not provider.validate_url(url):
-            raise ResourceNotFoundException(
-                f"Track url {url} not supported"
-            )
-
-        try:
-            data = provider.extract_track(url)
+            data = provider.extract_track(normalized)
         except ValueError as exc:
             raise CustomException(
                 str(exc),

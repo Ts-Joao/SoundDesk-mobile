@@ -8,8 +8,6 @@ _API_ROOT = Path(__file__).resolve().parents[2]
 
 class Settings(BaseSettings):
     CORS_ORIGINS: List[str] = ["http://localhost:3000"]
-    SPOTIPY_CLIENT_ID: str = ""
-    SPOTIPY_CLIENT_SECRET: str = ""
     MATCH_SEARCH_RESULTS: int = 5
     MATCH_MAX_WORKERS: int = 5
     MATCH_MIN_SCORE: float = 0.35

@@ -1,10 +1,28 @@
+from urllib.parse import urlparse
+
 from pydantic import BaseModel, Field
 
 from app.core.exceptions import CustomException
 
 
 class UrlPayload(BaseModel):
-    url: str = Field(..., min_length=1)
+    url: str | None = Field(
+        default=None,
+        json_schema_extra={"example": ""},
+    )
+
+
+def normalize_url(url: str) -> str:
+    """Trim URL and add https:// scheme if missing for domain URLs."""
+    cleaned = (url or "").strip()
+    if not cleaned:
+        return ""
+    parsed = urlparse(cleaned)
+    if not parsed.scheme and not cleaned.startswith("spotify:"):
+        first_segment = cleaned.split("/", 1)[0]
+        if "." in first_segment:
+            return f"https://{cleaned}"
+    return cleaned
 
 
 def resolve_request_url(
@@ -12,11 +30,20 @@ def resolve_request_url(
     url: str | None,
 ) -> str:
     """Resolve URL from JSON body or query parameter."""
-    resolved = (payload.url if payload else None) or url
-    if not resolved or not resolved.strip():
+    body_url = (payload.url or "").strip() if payload else ""
+    # Swagger UI pre-fills string fields with "string" when left untouched.
+    if body_url.lower() == "string":
+        body_url = ""
+
+    query_url = (url or "").strip()
+    resolved = body_url or query_url
+    if not resolved:
         raise CustomException(
-            message="Informe o parâmetro 'url' no corpo ou na query string.",
+            message=(
+                "Informe uma URL válida no corpo da requisição "
+                "ou no parâmetro 'url'."
+            ),
             status_code=422,
             code="VALIDATION_ERROR",
         )
-    return resolved.strip()
+    return resolved
