@@ -2,21 +2,49 @@ import json
 from unittest.mock import MagicMock, patch
 
 from app.matching.schemas import MatchResult
-from app.providers.spotify import SpotifyProvider
+from app.providers.spotify import SpotifyHttpClient, SpotifyProvider
 from app.providers.youtube import YoutubeProvider
 from tests.conftest import asgi_request
 
 
-def test_spotify_extract_track_and_import_track_endpoint():
-    mock_spotify = MagicMock()
-    mock_spotify.track.return_value = {
-        "id": "sp_track_1",
-        "name": "Starlight",
-        "artists": [{"name": "Muse"}],
-        "duration_ms": 239800,
-        "album": {"images": [{"url": "https://i.scdn.co/starlight.jpg"}]},
-        "external_urls": {"spotify": "https://open.spotify.com/track/sp_track_1"},
-    }
+def test_spotify_extract_track_from_embed_and_import_track_endpoint():
+    payload = json.dumps(
+        {
+            "props": {
+                "pageProps": {
+                    "state": {
+                        "data": {
+                            "entity": {
+                                "title": "Starlight",
+                                "artists": [{"name": "Muse"}],
+                                "duration": 239800,
+                                "visualIdentity": {
+                                    "image": [
+                                        {
+                                            "url": "https://i.scdn.co/300.jpg",
+                                            "maxWidth": 300,
+                                        },
+                                        {
+                                            "url": "https://i.scdn.co/640.jpg",
+                                            "maxWidth": 640,
+                                        },
+                                    ]
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    )
+    embed_html = (
+        '<html><script id="__NEXT_DATA__" '
+        f'type="application/json">{payload}</script></html>'
+    )
+
+    mock_session = MagicMock()
+    mock_session.get.return_value = MagicMock(status_code=200, text=embed_html)
+    client = SpotifyHttpClient(session=mock_session)
 
     mock_matcher = MagicMock()
     mock_matcher.match_track.return_value = MatchResult(
@@ -27,7 +55,7 @@ def test_spotify_extract_track_and_import_track_endpoint():
         score=0.95,
     )
 
-    provider = SpotifyProvider(spotify_client=mock_spotify, matcher=mock_matcher)
+    provider = SpotifyProvider(http_client=client, matcher=mock_matcher)
     with patch(
         "app.imports.service.ProviderFactory.get_provider",
         return_value=provider,
@@ -35,7 +63,7 @@ def test_spotify_extract_track_and_import_track_endpoint():
         status, _, body = asgi_request(
             "POST",
             "/api/imports/track",
-            query="url=https://open.spotify.com/track/sp_track_1",
+            query="url=https://open.spotify.com/track/642CYUP67bAhEmbu0wEx3C",
         )
 
     assert status == 201
@@ -43,6 +71,7 @@ def test_spotify_extract_track_and_import_track_endpoint():
     assert data["title"] == "Starlight"
     assert data["artist"] == "Muse"
     assert data["duration"] == 240
+    assert data["thumbnail_url"] == "https://i.scdn.co/640.jpg"
     assert data["youtube_url"] == "https://www.youtube.com/watch?v=yt_starlight"
     assert data["matched"] is True
 
