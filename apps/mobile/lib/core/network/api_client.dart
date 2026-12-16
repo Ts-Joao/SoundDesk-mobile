@@ -1,0 +1,70 @@
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
+
+import '../config/api_config.dart';
+import 'api_exception.dart';
+
+class ApiClient {
+  late final Dio _dio;
+
+  ApiClient({Dio? dio}) {
+    _dio = dio ??
+        Dio(
+          BaseOptions(
+            baseUrl: ApiConfig.baseUrl,
+            connectTimeout: ApiConfig.connectTimeout,
+            receiveTimeout: ApiConfig.receiveTimeout,
+            headers: const {
+              'Accept': 'application/json',
+              'Content-Type': 'application/json',
+            },
+          ),
+        );
+
+    if (kDebugMode) {
+      _dio.interceptors.add(
+        LogInterceptor(
+          requestBody: true,
+          responseBody: false,
+          logPrint: (obj) => debugPrint(obj.toString()),
+        ),
+      );
+    }
+  }
+
+  Future<Map<String, dynamic>> get(
+      String path, {
+        Map<String, dynamic>? queryParameters,
+        CancelToken? cancelToken,
+      }) async {
+    try {
+      final response = await _dio.get<Map<String, dynamic>>(
+        path,
+        queryParameters: queryParameters,
+        cancelToken: cancelToken,
+      );
+      return response.data ?? <String, dynamic>{};
+    } on DioException catch (e) {
+      throw ApiException.fromDioException(e);
+    }
+  }
+
+  Future<Map<String, dynamic>> post(
+      String path, {
+        Object? data,
+        Map<String, dynamic>? queryParameters,
+        CancelToken? cancelToken,
+      }) async {
+    try {
+      final response = await _dio.post<Map<String, dynamic>>(
+        path,
+        data: data,
+        queryParameters: queryParameters,
+        cancelToken: cancelToken,
+      );
+      return response.data ?? <String, dynamic>{};
+    } on DioException catch (e) {
+      throw ApiException.fromDioException(e);
+    }
+  }
+}

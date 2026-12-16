@@ -1,12 +1,29 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:sounddesk_mobile/core/network/api_client.dart';
+import 'package:sounddesk_mobile/shared/data/import_repository.dart';
+import 'package:sounddesk_mobile/shared/data/metadata_repository.dart';
+import 'package:sounddesk_mobile/shared/data/search_repository.dart';
 import 'data/library_repository.dart';
 import 'models/models.dart';
 
 // ---- Infra ----
 final libraryRepositoryProvider = Provider<LibraryRepository>((_) => MockLibraryRepository());
 final songsProvider = FutureProvider<List<Song>>((ref) => ref.watch(libraryRepositoryProvider).songs());
+final apiClientProvider = Provider<ApiClient>((_) => ApiClient());
+
+final importRepositoryProvider = Provider<ImportRepository>(
+      (ref) => ImportRepository(ref.watch(apiClientProvider)),
+);
+
+final searchRepositoryProvider = Provider<SearchRepository>(
+      (ref) => SearchRepository(ref.watch(apiClientProvider)),
+);
+
+final metadataRepositoryProvider = Provider<MetadataRepository>(
+      (ref) => MetadataRepository(ref.watch(apiClientProvider)),
+);
 
 /// Derived, cached by Riverpod: only recomputes when the song list actually
 /// changes, so Library/Albums tab switches don't re-scan the catalog.
