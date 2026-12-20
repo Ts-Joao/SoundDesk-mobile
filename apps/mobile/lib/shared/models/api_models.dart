@@ -30,20 +30,20 @@ class ImportedTrack {
   });
 
   factory ImportedTrack.fromJson(Map<String, dynamic> json) => ImportedTrack(
-    id: json['id'] as String?,
-    title: json['title'] as String?,
-    artist: json['artist'] as String?,
-    duration: (json['duration'] as num?)?.toInt(),
-    thumbnailUrl: json['thumbnail_url'] as String?,
-    source: json['source'] as String?,
-    sourceUrl: json['source_url'] as String?,
-    originalUrl: json['original_url'] as String?,
-    youtubeUrl: json['youtube_url'] as String?,
-    videoId: json['video_id'] as String?,
-    matched: (json['matched'] as bool?) ?? true,
-    matchScore: (json['match_score'] as num?)?.toDouble(),
-    searchQuery: json['search_query'] as String?,
-  );
+        id: json['id'] as String?,
+        title: json['title'] as String?,
+        artist: json['artist'] as String?,
+        duration: (json['duration'] as num?)?.toInt(),
+        thumbnailUrl: json['thumbnail_url'] as String?,
+        source: json['source'] as String?,
+        sourceUrl: json['source_url'] as String?,
+        originalUrl: json['original_url'] as String?,
+        youtubeUrl: json['youtube_url'] as String?,
+        videoId: json['video_id'] as String?,
+        matched: (json['matched'] as bool?) ?? true,
+        matchScore: (json['match_score'] as num?)?.toDouble(),
+        searchQuery: json['search_query'] as String?,
+      );
 }
 
 class ImportedPlaylist {
@@ -169,5 +169,79 @@ class YoutubeMetadata {
         format: json['format'] is Map<String, dynamic>
             ? AudioFormatInfo.fromJson(json['format'] as Map<String, dynamic>)
             : null,
+      );
+}
+
+class MatchCandidate {
+  final String videoId;
+  final String title;
+  final String? channel;
+  final int? duration;
+  final String? thumbnailUrl;
+  final String youtubeUrl;
+  final double score;
+
+  const MatchCandidate({
+    required this.videoId,
+    required this.title,
+    this.channel,
+    this.duration,
+    this.thumbnailUrl,
+    required this.youtubeUrl,
+    required this.score,
+  });
+
+  factory MatchCandidate.fromJson(Map<String, dynamic> json) => MatchCandidate(
+        videoId: json['video_id'] as String,
+        title: json['title'] as String,
+        channel: json['channel'] as String?,
+        duration: (json['duration'] as num?)?.toInt(),
+        thumbnailUrl: json['thumbnail_url'] as String?,
+        youtubeUrl: json['youtube_url'] as String,
+        score: (json['score'] as num?)?.toDouble() ?? 0.0,
+      );
+}
+
+class MatchResult {
+  final bool matched;
+  final String query;
+  final String? videoId;
+  final String? youtubeUrl;
+  final String? title;
+  final String? channel;
+  final int? duration;
+  final String? thumbnailUrl;
+  final double score;
+  final List<MatchCandidate> candidates;
+  final String? error;
+
+  const MatchResult({
+    required this.matched,
+    required this.query,
+    this.videoId,
+    this.youtubeUrl,
+    this.title,
+    this.channel,
+    this.duration,
+    this.thumbnailUrl,
+    this.score = 0.0,
+    this.candidates = const [],
+    this.error,
+  });
+
+  factory MatchResult.fromJson(Map<String, dynamic> json) => MatchResult(
+        matched: (json['matched'] as bool?) ?? false,
+        query: (json['query'] as String?) ?? '',
+        videoId: json['video_id'] as String?,
+        youtubeUrl: json['youtube_url'] as String?,
+        title: json['title'] as String?,
+        channel: json['channel'] as String?,
+        duration: (json['duration'] as num?)?.toInt(),
+        thumbnailUrl: json['thumbnail_url'] as String?,
+        score: (json['score'] as num?)?.toDouble() ?? 0.0,
+        candidates: (json['candidates'] as List<dynamic>? ?? const [])
+            .map((e) => MatchCandidate.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        error: json['error'] as String?,
       );
 }

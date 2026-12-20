@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/network/api_exception.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/providers.dart';
 
@@ -74,7 +75,13 @@ class SettingsScreen extends ConsumerWidget {
         _group(context, 'Conta e sincronização'),
         soon(Icons.person_outline_rounded, 'Conta'),
         soon(Icons.sync_rounded, 'Sincronização'),
-        soon(Icons.dns_outlined, 'Servidor (API)'),
+        ListTile(
+          leading: const Icon(Icons.dns_outlined),
+          title: const Text('Servidor (API)'),
+          subtitle: Text(ref.watch(apiBaseUrlProvider), maxLines: 1, overflow: TextOverflow.ellipsis),
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: () => _showApiServerSheet(context, ref),
+        ),
 
         _group(context, 'Desenvolvimento'),
         SwitchListTile(secondary: const Icon(Icons.cloud_off_outlined), title: const Text('Simular modo offline'),
@@ -95,6 +102,20 @@ class SettingsScreen extends ConsumerWidget {
         return Padding(
           padding: EdgeInsets.only(bottom: MediaQuery.of(sheet).viewInsets.bottom),
           child: SafeArea(child: _StorageEditor(current: current)),
+        );
+      }),
+    );
+  }
+
+  void _showApiServerSheet(BuildContext context, WidgetRef ref) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheet) => Consumer(builder: (_, ref, __) {
+        final current = ref.watch(apiBaseUrlProvider);
+        return Padding(
+          padding: EdgeInsets.only(bottom: MediaQuery.of(sheet).viewInsets.bottom),
+          child: SafeArea(child: _ApiServerEditor(current: current)),
         );
       }),
     );
@@ -151,6 +172,141 @@ class _StorageEditorState extends ConsumerState<_StorageEditor> {
           )),
         ]),
       ]),
+    );
+  }
+}
+
+class _ApiServerEditor extends ConsumerStatefulWidget {
+  final String current;
+  const _ApiServerEditor({required this.current});
+
+  @override
+  ConsumerState<_ApiServerEditor> createState() => _ApiServerEditorState();
+}
+
+class _ApiServerEditorState extends ConsumerState<_ApiServerEditor> {
+  late final _c = TextEditingController(text: widget.current);
+  String? _error;
+  String? _statusMessage;
+  bool _testing = false;
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  Future<void> _testConnection() async {
+    final err = ref.read(apiBaseUrlProvider.notifier).trySet(_c.text);
+    if (err != null) {
+      setState(() {
+        _error = err;
+        _statusMessage = null;
+      });
+      return;
+    }
+
+    setState(() {
+      _testing = true;
+      _error = null;
+      _statusMessage = null;
+    });
+
+    final sw = Stopwatch()..start();
+    try {
+      final res = await ref.read(apiClientProvider).checkHealth();
+      sw.stop();
+      if (!mounted) return;
+      setState(() {
+        _testing = false;
+        _statusMessage =
+            'Conectado (${res['status'] ?? 'ok'}) em ${sw.elapsedMilliseconds} ms';
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _testing = false;
+        _error = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _testing = false;
+        _error = e.toString();
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.all(Tk.s16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Servidor (API)', style: t.titleMedium),
+          const SizedBox(height: Tk.s4),
+          Text(
+            'Ex.: http://10.0.2.2:8000/api (emulador) ou http://192.168.1.50:8000/api (Wi-Fi).',
+            style: t.bodySmall,
+          ),
+          const SizedBox(height: Tk.s16),
+          TextField(
+            controller: _c,
+            keyboardType: TextInputType.url,
+            decoration: InputDecoration(
+              hintText: 'http://192.168.1.50:8000/api',
+              errorText: _error,
+            ),
+            onChanged: (_) => setState(() {
+              _error = null;
+              _statusMessage = null;
+            }),
+          ),
+          if (_statusMessage != null) ...[
+            const SizedBox(height: Tk.s12),
+            Text(
+              _statusMessage!,
+              style: t.bodySmall?.copyWith(color: cs.primary, fontWeight: FontWeight.w600),
+            ),
+          ],
+          const SizedBox(height: Tk.s16),
+          Row(
+            children: [
+              OutlinedButton.icon(
+                onPressed: _testing ? null : _testConnection,
+                icon: _testing
+                    ? const SizedBox.square(
+                        dimension: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.wifi_tethering_rounded, size: 18),
+                label: const Text('Testar conexão'),
+              ),
+              const Spacer(),
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancelar'),
+              ),
+              const SizedBox(width: Tk.s8),
+              FilledButton(
+                onPressed: () {
+                  final err = ref.read(apiBaseUrlProvider.notifier).trySet(_c.text);
+                  if (err != null) {
+                    setState(() => _error = err);
+                    return;
+                  }
+                  Navigator.pop(context);
+                },
+                child: const Text('Salvar'),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
