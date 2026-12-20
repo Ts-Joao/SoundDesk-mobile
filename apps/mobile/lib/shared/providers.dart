@@ -62,7 +62,7 @@ final audioDownloadServiceProvider = Provider<AudioDownloadService>(
   ),
 );
 
-final libraryRepositoryProvider = Provider<LibraryRepository>((_) => MockLibraryRepository());
+final libraryRepositoryProvider = Provider<LibraryRepository>((_) => LocalLibraryRepository());
 
 class SongsNotifier extends AsyncNotifier<List<Song>> {
   @override
@@ -284,7 +284,11 @@ const storageSubfolders = ['Music', 'Albums', 'Playlists', 'Covers', 'Downloads'
 class PlaylistsNotifier extends Notifier<List<Playlist>> {
   @override
   List<Playlist> build() {
-    ref.read(libraryRepositoryProvider).playlists().then((v) => state = v);
+    ref.read(libraryRepositoryProvider).playlists().then((v) {
+      if (v.isNotEmpty && state.isEmpty) {
+        state = v;
+      }
+    });
     return const [];
   }
 
@@ -311,82 +315,42 @@ final playlistsProvider = NotifierProvider<PlaylistsNotifier, List<Playlist>>(Pl
 
 // ---- Downloads (real API/Dio download + mock fallback) ----
 class DownloadsNotifier extends Notifier<List<DownloadTask>> {
-  Timer? _timer;
   final Map<String, CancelToken> _cancelTokens = {};
 
   @override
   List<DownloadTask> build() {
     ref.onDispose(() {
-      _timer?.cancel();
       for (final token in _cancelTokens.values) {
         token.cancel();
       }
       _cancelTokens.clear();
     });
     ref.read(libraryRepositoryProvider).downloads().then((v) {
-      state = v;
-      _ensureTimer();
+      if (v.isNotEmpty && state.isEmpty) {
+        state = v;
+      }
     });
     return const [];
   }
 
-  bool _isMockTask(DownloadTask t) =>
-      t.song.videoId == null && RegExp(r'^s\d+$').hasMatch(t.song.id);
-
-  void _ensureTimer() {
-    if (!state.any((t) => _isMockTask(t) && (t.status == DownloadStatus.downloading || t.status == DownloadStatus.queued))) {
-      return;
-    }
-    _timer ??= Timer.periodic(const Duration(milliseconds: 500), (_) => _tick());
-  }
-
-  void _tick() {
-    var list = [...state];
-    if (!list.any((t) => _isMockTask(t) && t.status == DownloadStatus.downloading)) {
-      final i = list.indexWhere((t) => _isMockTask(t) && t.status == DownloadStatus.queued);
-      if (i >= 0) list[i] = list[i].copyWith(status: DownloadStatus.downloading);
-    }
-    list = [
-      for (final t in list)
-        if (_isMockTask(t) && t.status == DownloadStatus.downloading)
-          (t.received + 180000 >= t.total)
-              ? t.copyWith(status: DownloadStatus.completed, received: t.total)
-              : t.copyWith(received: t.received + 180000)
-        else
-          t
-    ];
-    state = list;
-    if (!list.any((t) => _isMockTask(t) && (t.status == DownloadStatus.downloading || t.status == DownloadStatus.queued))) {
-      _timer?.cancel();
-      _timer = null;
-    }
-  }
-
   void enqueue(Song s) {
     if (state.any((t) => t.song.id == s.id)) return;
-    final taskId = 'd${s.id}';
-    final isMock = s.videoId == null && RegExp(r'^s\d+$').hasMatch(s.id);
     state = [
       ...state,
       DownloadTask(
-        id: taskId,
+        id: 'd${s.id}',
         song: s,
         status: DownloadStatus.queued,
-        total: isMock ? 5500000 : 0,
       ),
     ];
-    if (isMock) {
-      _ensureTimer();
-    } else {
-      _processRealQueue();
-    }
+    _processRealQueue();
   }
 
   void _processRealQueue() {
-    if (state.any((t) => !_isMockTask(t) && t.status == DownloadStatus.downloading)) {
+    if (state.any((t) => t.status == DownloadStatus.downloading)) {
       return;
     }
-    final nextIndex = state.indexWhere((t) => !_isMockTask(t) && t.status == DownloadStatus.queued);
+    final nextIndex = state.indexWhere((t) => t.status == DownloadStatus.queued);
     if (nextIndex < 0) return;
 
     final task = state[nextIndex];
@@ -450,22 +414,13 @@ class DownloadsNotifier extends Notifier<List<DownloadTask>> {
   void retry(String id) {
     final idx = state.indexWhere((t) => t.id == id);
     if (idx < 0) return;
-    final task = state[idx];
     _updateTask(id, (t) => t.copyWith(status: DownloadStatus.queued, received: 0, errorMessage: ''));
-    if (_isMockTask(task)) {
-      _ensureTimer();
-    } else {
-      _processRealQueue();
-    }
+    _processRealQueue();
   }
 
   void remove(String id) {
     _cancelTokens.remove(id)?.cancel();
     state = state.where((t) => t.id != id).toList();
-    if (!state.any((t) => _isMockTask(t) && (t.status == DownloadStatus.downloading || t.status == DownloadStatus.queued))) {
-      _timer?.cancel();
-      _timer = null;
-    }
     _processRealQueue();
   }
 }

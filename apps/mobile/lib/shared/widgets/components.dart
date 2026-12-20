@@ -576,24 +576,30 @@ class OfflineBanner extends StatelessWidget {
 }
 
 // ---- Dialogs / sheets ----
-Future<String?> showNameDialog(BuildContext context, {required String title, String initial = '', required String confirm}) {
+Future<String?> showNameDialog(BuildContext context, {required String title, String initial = '', required String confirm}) async {
   final c = TextEditingController(text: initial);
-  return showDialog<String>(
-    context: context,
-    builder: (_) => AlertDialog(
-      title: Text(title),
-      content: TextField(
+  try {
+    final v = await showDialog<String>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: Text(title),
+        content: TextField(
           controller: c,
           autofocus: true,
           textCapitalization: TextCapitalization.sentences,
           decoration: const InputDecoration(hintText: 'Nome da playlist'),
-          onSubmitted: (v) => Navigator.pop(context, v.trim())),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
-        TextButton(onPressed: () => Navigator.pop(context, c.text.trim()), child: Text(confirm)),
-      ],
-    ),
-  ).then((v) => (v == null || v.isEmpty) ? null : v);
+          onSubmitted: (val) => Navigator.pop(dialogCtx, val.trim()),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogCtx), child: const Text('Cancelar')),
+          TextButton(onPressed: () => Navigator.pop(dialogCtx, c.text.trim()), child: Text(confirm)),
+        ],
+      ),
+    );
+    return (v == null || v.isEmpty) ? null : v;
+  } finally {
+    c.dispose();
+  }
 }
 
 Future<bool> confirmDialog(BuildContext context, {required String title, required String message, required String confirm}) async =>

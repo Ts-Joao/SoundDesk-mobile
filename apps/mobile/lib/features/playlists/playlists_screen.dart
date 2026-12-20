@@ -13,16 +13,18 @@ Future<void> playlistOptions(BuildContext context, WidgetRef ref, Playlist p, {b
       ListTile(title: Text(p.name, style: Theme.of(context).textTheme.titleMedium)),
       ListTile(leading: const Icon(Icons.edit_outlined), title: const Text('Renomear'), onTap: () async {
         Navigator.pop(sheet);
+        if (!context.mounted) return;
         final n = await showNameDialog(context, title: 'Renomear playlist', initial: p.name, confirm: 'Salvar');
-        if (n != null) ref.read(playlistsProvider.notifier).rename(p.id, n);
+        if (n != null && context.mounted) ref.read(playlistsProvider.notifier).rename(p.id, n);
       }),
       ListTile(leading: Icon(Icons.delete_outline_rounded, color: Theme.of(context).colorScheme.error),
           title: Text('Excluir', style: TextStyle(color: Theme.of(context).colorScheme.error)), onTap: () async {
         Navigator.pop(sheet);
+        if (!context.mounted) return;
         final ok = await confirmDialog(context, title: 'Excluir playlist?', message: 'As músicas continuam na sua biblioteca.', confirm: 'Excluir');
-        if (ok) {
+        if (ok && context.mounted) {
           ref.read(playlistsProvider.notifier).delete(p.id);
-          if (popAfterDelete && context.mounted) context.pop();
+          if (popAfterDelete) context.pop();
         }
       }),
     ])),
