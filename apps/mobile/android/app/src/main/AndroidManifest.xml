@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
-        android:label="sounddesk_mobile"
+        android:label="SoundDesk"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
