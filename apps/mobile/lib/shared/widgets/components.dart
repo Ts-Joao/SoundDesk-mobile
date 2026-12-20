@@ -310,7 +310,10 @@ class DownloadItem extends StatelessWidget {
       case DownloadStatus.completed:
         detail = Text('Baixada · ${fmtMb(task.total)}', style: t.bodySmall);
       case DownloadStatus.failed:
-        detail = Text('Falha no download. Toque para tentar de novo.', style: t.bodySmall?.copyWith(color: cs.error));
+        final errText = task.errorMessage?.isNotEmpty == true
+            ? '${task.errorMessage} Toque para tentar de novo.'
+            : 'Falha no download. Toque para tentar de novo.';
+        detail = Text(errText, style: t.bodySmall?.copyWith(color: cs.error));
     }
     return ListTile(
       onTap: task.status == DownloadStatus.failed ? onRetry : null,
