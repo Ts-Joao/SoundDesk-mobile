@@ -589,8 +589,55 @@ importState.when(
 
 ## 9. Fluxo Completo até o Download no Dispositivo
 
-1. O usuário cola a URL da playlist do Spotify na `ImportScreen`.
-2. `ImportRepository.importPlaylist(url)` chama `POST /api/imports/playlist`.
-3. A API retorna a lista de faixas já com `video_id` e `youtube_url` encontrados via `yt-dlp`.
-4. Quando o usuário inicia o download de uma música, o app chama `MetadataRepository.getYoutubeMetadata(track.videoId)` (`GET /api/metadata/youtube/{video_id}`).
-5. Com `metadata.format.streamUrl` e `metadata.format.httpHeaders`, o Flutter baixa o áudio diretamente para a pasta local (`SoundDesk/Downloads`) usando `dio.download(...)` e salva os metadados no SQLite.
+1. O usuário cola a URL da playlist ou faixa do Spotify na `ImportScreen`.
+2. `ImportController` chama `ImportRepository.importPlaylist(url)` (`POST /api/imports/playlist`) ou `importTrack(url)` (`POST /api/imports/track`).
+3. A API extrai as faixas via Spotify Embed e retorna cada música já com `video_id` e `youtube_url` encontrados via `yt-dlp`.
+4. Ao tocar em **"Salvar e baixar"**, o `ImportController` cria a playlist local, adiciona as músicas em `songsProvider` e enfileira os itens em `downloadsProvider`.
+5. `DownloadsNotifier` delega para `AudioDownloadService.downloadSong(...)`:
+   - Se a faixa ainda não tiver `videoId`, chama `MatchingRepository.matchTrack(...)` (`POST /api/matching`).
+   - Chama `MetadataRepository.getYoutubeMetadata(videoId)` (`GET /api/metadata/youtube/{video_id}`).
+   - Usa `ApiClient.downloadFile(format.streamUrl, filePath, headers: format.httpHeaders)` para salvar o arquivo localmente na pasta `Downloads` com progresso real em bytes.
+
+---
+
+## 10. Passo a Passo para Comunicar o App Mobile com a API
+
+### Cenário A — Emulador Android (mesma máquina)
+1. Suba a API:
+   ```bash
+   docker compose up -d --build
+   ```
+2. Confirme que a API responde no host:
+   ```bash
+   curl http://localhost:8000/api/health
+   ```
+3. Rode o Flutter no emulador (o `ApiConfig` já usa `http://10.0.2.2:8000/api` automaticamente no Android):
+   ```bash
+   cd apps/mobile
+   flutter run
+   ```
+
+### Cenário B — Celular Físico na Mesma Rede Wi-Fi
+1. Descubra o IP local do seu computador:
+   ```bash
+   hostname -I
+   ```
+2. Garanta que a porta `8000` esteja liberada no firewall (Fedora/firewalld):
+   ```bash
+   sudo firewall-cmd --add-port=8000/tcp
+   ```
+3. Rode ou gere o APK passando o IP da máquina via `--dart-define`:
+   ```bash
+   cd apps/mobile
+   flutter run --dart-define=API_BASE_URL=http://192.168.1.50:8000/api
+   # ou para gerar o APK:
+   flutter build apk --release --dart-define=API_BASE_URL=http://192.168.1.50:8000/api
+   ```
+4. No próprio app, você também pode abrir **Configurações → Servidor (API)**, editar o endereço e clicar em **"Testar conexão"** (`GET /api/health`) sem precisar recompilar o APK.
+
+### Cenário C — Produção (HTTPS)
+1. Suba a API com `docker-compose.prod.yaml` atrás de um proxy reverso HTTPS (Nginx/Caddy/Traefik/Cloudflare) com domínio próprio, definindo `CORS_ORIGINS` e `DOCS_ENABLED=false` em `apps/api/.env`.
+2. Gere o build apontando para o domínio HTTPS:
+   ```bash
+   flutter build apk --release --dart-define=API_BASE_URL=https://api.seudominio.com/api
+   ```
