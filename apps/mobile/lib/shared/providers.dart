@@ -119,13 +119,17 @@ class SongsNotifier extends AsyncNotifier<List<Song>> {
     _persist(next);
   }
 
-  void markDownloaded(String songId, {String? localPath}) {
+  void markDownloaded(String songId, {String? localPath, String? coverPath}) {
     final current = state.valueOrNull;
     if (current == null) return;
     final next = [
       for (final s in current)
         if (s.id == songId)
-          s.copyWith(downloaded: true, localPath: localPath)
+          s.copyWith(
+            downloaded: true,
+            localPath: localPath,
+            coverPath: coverPath,
+          )
         else
           s,
     ];
@@ -460,6 +464,28 @@ class PlaylistsNotifier extends Notifier<List<Playlist>> {
     _persist(state);
   }
 
+  void customize(
+    String id, {
+    String? iconName,
+    int? colorValue,
+    String? coverPath,
+    bool clearCoverPath = false,
+  }) {
+    state = [
+      for (final p in state)
+        if (p.id == id)
+          p.copyWith(
+            iconName: iconName,
+            colorValue: colorValue,
+            coverPath: coverPath,
+            clearCoverPath: clearCoverPath,
+          )
+        else
+          p,
+    ];
+    _persist(state);
+  }
+
   void delete(String id) {
     state = state.where((p) => p.id != id).toList();
     _persist(state);
@@ -676,10 +702,15 @@ class DownloadsNotifier extends Notifier<List<DownloadTask>> {
         return;
       }
 
-      if (prepared.expectedBytes > 0) {
+      if (prepared.expectedBytes > 0 || prepared.coverPath != null) {
         _updateTask(
           task.id,
-          (t) => t.copyWith(total: prepared.expectedBytes),
+          (t) => t.copyWith(
+            total: prepared.expectedBytes > 0
+                ? prepared.expectedBytes
+                : t.total,
+            coverPath: prepared.coverPath,
+          ),
         );
       }
     } on ApiException catch (e) {
@@ -731,6 +762,7 @@ class DownloadsNotifier extends Notifier<List<DownloadTask>> {
           ),
         );
       case bg.TaskStatus.complete:
+        final coverPath = (meta['coverPath'] as String?) ?? state[idx].coverPath;
         _updateTask(
           taskId,
           (t) {
@@ -739,10 +771,13 @@ class DownloadsNotifier extends Notifier<List<DownloadTask>> {
               status: DownloadStatus.completed,
               received: finalTotal > 0 ? finalTotal : t.received,
               total: finalTotal,
+              coverPath: coverPath,
             );
           },
         );
-        ref.read(songsProvider.notifier).markDownloaded(songId);
+        ref
+            .read(songsProvider.notifier)
+            .markDownloaded(songId, coverPath: coverPath);
         try {
           final savedPath = await update.task.filePath();
           if (_disposed) return;
@@ -753,7 +788,7 @@ class DownloadsNotifier extends Notifier<List<DownloadTask>> {
             );
             ref
                 .read(songsProvider.notifier)
-                .markDownloaded(songId, localPath: savedPath);
+                .markDownloaded(songId, localPath: savedPath, coverPath: coverPath);
           }
         } catch (_) {}
       case bg.TaskStatus.failed:

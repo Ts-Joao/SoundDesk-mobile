@@ -30,7 +30,14 @@ class PlaylistDetailScreen extends ConsumerWidget {
         Padding(
           padding: const EdgeInsets.all(Tk.s16),
           child: Row(children: [
-            Cover(seed: p.id, size: 96, radius: Tk.rMd),
+            Cover(
+              seed: p.id,
+              size: 96,
+              radius: Tk.rMd,
+              imagePath: p.coverPath,
+              iconName: p.iconName,
+              colorValue: p.colorValue,
+            ),
             const SizedBox(width: Tk.s16),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(p.name, style: Theme.of(context).textTheme.headlineSmall),

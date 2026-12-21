@@ -242,8 +242,8 @@ class _ImportedPlaylistView extends StatelessWidget {
             leading: Icon(
               track.matched
                   ? Icons.check_circle_rounded
-                  : Icons.warning_amber_rounded,
-              color: track.matched ? cs.primary : cs.error,
+                  : Icons.error_rounded,
+              color: track.matched ? const Color(0xFF22C55E) : cs.error,
             ),
             title: Text(
               track.title ?? 'Sem título',

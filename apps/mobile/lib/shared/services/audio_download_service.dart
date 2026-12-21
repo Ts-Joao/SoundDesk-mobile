@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:background_downloader/background_downloader.dart' as bg;
+import 'package:path_provider/path_provider.dart';
 
 import '../../core/network/api_exception.dart';
 import '../data/matching_repository.dart';
@@ -18,6 +19,8 @@ class PreparedDownload {
   final bg.BaseDirectory baseDirectory;
   final String displayName;
   final int expectedBytes;
+  final String? thumbnailUrl;
+  final String? coverPath;
 
   const PreparedDownload({
     required this.taskId,
@@ -29,6 +32,8 @@ class PreparedDownload {
     required this.baseDirectory,
     required this.displayName,
     required this.expectedBytes,
+    this.thumbnailUrl,
+    this.coverPath,
   });
 }
 
@@ -191,8 +196,17 @@ class AudioDownloadService {
     final rawExt =
         (format.ext ?? 'm4a').replaceAll(RegExp(r'[^a-zA-Z0-9]'), '');
     final ext = rawExt.isEmpty ? 'm4a' : rawExt;
-    final filename = _sanitizeFileName('${song.artist} - ${song.title}.$ext');
+    final baseFileName = _sanitizeFileName('${song.artist} - ${song.title}');
+    final filename = '$baseFileName.$ext';
     final (baseDir, directory) = _resolveDestination(baseStorageDir);
+    final thumbUrl = (song.thumbnailUrl?.isNotEmpty == true)
+        ? song.thumbnailUrl
+        : metadata.thumbnailUrl;
+    final savedCoverPath = await _downloadCoverIfPossible(
+      thumbUrl,
+      baseStorageDir: baseStorageDir,
+      baseFileName: baseFileName,
+    );
 
     return PreparedDownload(
       taskId: 'd${song.id}',
@@ -204,7 +218,66 @@ class AudioDownloadService {
       baseDirectory: baseDir,
       displayName: '${song.artist} - ${song.title}',
       expectedBytes: format.filesize ?? 0,
+      thumbnailUrl: thumbUrl,
+      coverPath: savedCoverPath,
     );
+  }
+
+  Future<String?> _downloadCoverIfPossible(
+    String? url, {
+    required String baseStorageDir,
+    required String baseFileName,
+  }) async {
+    if (url == null || url.trim().isEmpty) return null;
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null || !(uri.isScheme('http') || uri.isScheme('https'))) {
+      return null;
+    }
+
+    try {
+      final coversDir = await _resolveCoversDir(baseStorageDir);
+      final target = File(
+        '${coversDir.path}${Platform.pathSeparator}$baseFileName.jpg',
+      );
+      if (await target.exists() && await target.length() > 0) {
+        return target.path;
+      }
+
+      final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+      try {
+        final req = await client.getUrl(uri);
+        final res = await req.close();
+        if (res.statusCode != 200) return null;
+        final sink = target.openWrite();
+        await res.pipe(sink);
+        return target.path;
+      } finally {
+        client.close();
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Directory> _resolveCoversDir(String baseStorageDir) async {
+    final trimmed = baseStorageDir.trim();
+    if (trimmed.isNotEmpty && trimmed != '/storage/emulated/0/SoundDesk') {
+      final custom = Directory('$trimmed${Platform.pathSeparator}Covers');
+      try {
+        if (!await custom.exists()) {
+          await custom.create(recursive: true);
+        }
+        return custom;
+      } catch (_) {}
+    }
+    final appDocs = await getApplicationDocumentsDirectory();
+    final dir = Directory(
+      '${appDocs.path}${Platform.pathSeparator}SoundDesk${Platform.pathSeparator}Covers',
+    );
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return dir;
   }
 
   Future<PreparedDownload> enqueueBackgroundDownload(
@@ -232,6 +305,7 @@ class AudioDownloadService {
       metaData: jsonEncode({
         'songId': prepared.songId,
         'expectedBytes': prepared.expectedBytes,
+        if (prepared.coverPath != null) 'coverPath': prepared.coverPath,
       }),
     );
 

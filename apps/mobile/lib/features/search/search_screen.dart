@@ -206,7 +206,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                         for (final item in _onlineResults)
                           ListTile(
                             contentPadding: const EdgeInsets.symmetric(horizontal: Tk.s16, vertical: Tk.s4),
-                            leading: Cover(seed: item.videoId, size: 48, radius: Tk.rSm),
+                            leading: Cover(
+                              seed: item.videoId,
+                              size: 48,
+                              radius: Tk.rSm,
+                              imageUrl: item.thumbnailUrl,
+                            ),
                             title: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
                             subtitle: Text(
                               '${item.artist ?? 'YouTube'} · ${fmtDuration(Duration(seconds: item.duration ?? 0))}',
@@ -215,7 +220,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
                             trailing: IconButton(
-                              icon: const Icon(Icons.download_rounded),
+                              icon: const Icon(Icons.download_for_offline_outlined),
                               tooltip: 'Baixar música',
                               onPressed: () => _downloadOnlineItem(item),
                             ),

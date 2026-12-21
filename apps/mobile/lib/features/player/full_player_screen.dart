@@ -124,7 +124,15 @@ class FullPlayerScreen extends ConsumerWidget {
             ),
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 380, maxHeight: 380),
-              child: Hero(tag: 'cover', child: Cover(seed: s.album, radius: Tk.rLg)),
+              child: Hero(
+                tag: 'cover',
+                child: Cover(
+                  seed: s.album,
+                  radius: Tk.rLg,
+                  imagePath: s.coverPath,
+                  imageUrl: s.thumbnailUrl,
+                ),
+              ),
             ),
           ],
         );

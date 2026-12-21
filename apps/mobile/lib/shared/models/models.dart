@@ -5,6 +5,7 @@ class Song {
   final String? videoId;
   final String? thumbnailUrl;
   final String? localPath;
+  final String? coverPath;
 
   const Song({
     required this.id,
@@ -16,6 +17,7 @@ class Song {
     this.videoId,
     this.thumbnailUrl,
     this.localPath,
+    this.coverPath,
   });
 
   Song copyWith({
@@ -27,6 +29,7 @@ class Song {
     String? videoId,
     String? thumbnailUrl,
     String? localPath,
+    String? coverPath,
   }) =>
       Song(
         id: id,
@@ -38,6 +41,7 @@ class Song {
         videoId: videoId ?? this.videoId,
         thumbnailUrl: thumbnailUrl ?? this.thumbnailUrl,
         localPath: localPath ?? this.localPath,
+        coverPath: coverPath ?? this.coverPath,
       );
 
   Map<String, dynamic> toJson() => {
@@ -50,6 +54,7 @@ class Song {
         'videoId': videoId,
         'thumbnailUrl': thumbnailUrl,
         'localPath': localPath,
+        'coverPath': coverPath,
       };
 
   factory Song.fromJson(Map<String, dynamic> json) => Song(
@@ -62,6 +67,7 @@ class Song {
         videoId: json['videoId'] as String?,
         thumbnailUrl: json['thumbnailUrl'] as String?,
         localPath: json['localPath'] as String?,
+        coverPath: json['coverPath'] as String?,
       );
 }
 
@@ -69,19 +75,36 @@ class Playlist {
   final String id, name;
   final List<String> songIds;
   final DateTime updatedAt;
+  final String? iconName;
+  final int? colorValue;
+  final String? coverPath;
 
   const Playlist({
     required this.id,
     required this.name,
     required this.songIds,
     required this.updatedAt,
+    this.iconName,
+    this.colorValue,
+    this.coverPath,
   });
 
-  Playlist copyWith({String? name, List<String>? songIds}) => Playlist(
+  Playlist copyWith({
+    String? name,
+    List<String>? songIds,
+    String? iconName,
+    int? colorValue,
+    String? coverPath,
+    bool clearCoverPath = false,
+  }) =>
+      Playlist(
         id: id,
         name: name ?? this.name,
         songIds: songIds ?? this.songIds,
         updatedAt: DateTime.now(),
+        iconName: iconName ?? this.iconName,
+        colorValue: colorValue ?? this.colorValue,
+        coverPath: clearCoverPath ? null : (coverPath ?? this.coverPath),
       );
 
   Map<String, dynamic> toJson() => {
@@ -89,6 +112,9 @@ class Playlist {
         'name': name,
         'songIds': songIds,
         'updatedAt': updatedAt.toIso8601String(),
+        'iconName': iconName,
+        'colorValue': colorValue,
+        'coverPath': coverPath,
       };
 
   factory Playlist.fromJson(Map<String, dynamic> json) => Playlist(
@@ -99,6 +125,9 @@ class Playlist {
             .toList(),
         updatedAt: DateTime.tryParse((json['updatedAt'] as String?) ?? '') ??
             DateTime.now(),
+        iconName: json['iconName'] as String?,
+        colorValue: (json['colorValue'] as num?)?.toInt(),
+        coverPath: json['coverPath'] as String?,
       );
 }
 
@@ -110,6 +139,7 @@ class DownloadTask {
   final DownloadStatus status;
   final int received, total; // bytes
   final String? localPath;
+  final String? coverPath;
   final String? errorMessage;
 
   const DownloadTask({
@@ -119,6 +149,7 @@ class DownloadTask {
     this.received = 0,
     this.total = 0,
     this.localPath,
+    this.coverPath,
     this.errorMessage,
   });
 
@@ -129,6 +160,7 @@ class DownloadTask {
     int? received,
     int? total,
     String? localPath,
+    String? coverPath,
     String? errorMessage,
   }) =>
       DownloadTask(
@@ -138,6 +170,7 @@ class DownloadTask {
         received: received ?? this.received,
         total: total ?? this.total,
         localPath: localPath ?? this.localPath,
+        coverPath: coverPath ?? this.coverPath,
         errorMessage: errorMessage ?? this.errorMessage,
       );
 
@@ -148,6 +181,7 @@ class DownloadTask {
         'received': received,
         'total': total,
         'localPath': localPath,
+        'coverPath': coverPath,
         'errorMessage': errorMessage,
       };
 
@@ -164,6 +198,7 @@ class DownloadTask {
       received: (json['received'] as num?)?.toInt() ?? 0,
       total: (json['total'] as num?)?.toInt() ?? 0,
       localPath: json['localPath'] as String?,
+      coverPath: json['coverPath'] as String?,
       errorMessage: json['errorMessage'] as String?,
     );
   }

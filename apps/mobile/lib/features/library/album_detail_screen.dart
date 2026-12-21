@@ -23,7 +23,13 @@ class AlbumDetailScreen extends ConsumerWidget {
         Padding(
           padding: const EdgeInsets.fromLTRB(Tk.s16, 0, Tk.s16, Tk.s16),
           child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Cover(seed: album.name, size: 100, radius: Tk.rMd),
+            Cover(
+              seed: album.name,
+              size: 100,
+              radius: Tk.rMd,
+              imagePath: album.songs.first.coverPath,
+              imageUrl: album.songs.first.thumbnailUrl,
+            ),
             const SizedBox(width: Tk.s16),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(album.name, style: t.headlineSmall, maxLines: 2, overflow: TextOverflow.ellipsis),

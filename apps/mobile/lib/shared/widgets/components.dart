@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -6,13 +8,58 @@ import '../../core/utils/format.dart';
 import '../models/models.dart';
 import '../providers.dart';
 
-/// Artistic, vibrant cover placeholder derived from seed with modern music gradients,
-/// glass highlights and musical iconography.
+const playlistIconOptions = <String, IconData>{
+  'music_note': Icons.music_note_rounded,
+  'album': Icons.album_rounded,
+  'graphic_eq': Icons.graphic_eq_rounded,
+  'headphones': Icons.headphones_rounded,
+  'favorite': Icons.favorite_rounded,
+  'local_fire': Icons.local_fire_department_rounded,
+  'bolt': Icons.bolt_rounded,
+  'nightlight': Icons.nightlight_round,
+  'directions_car': Icons.directions_car_rounded,
+  'fitness': Icons.fitness_center_rounded,
+  'star': Icons.star_rounded,
+  'radio': Icons.radio_rounded,
+};
+
+const playlistColorOptions = <int>[
+  0xFF6366F1,
+  0xFF8E2DE2,
+  0xFFEC4899,
+  0xFFFF512F,
+  0xFFF59E0B,
+  0xFF10B981,
+  0xFF06B6D4,
+  0xFF3B82F6,
+];
+
+IconData iconDataForName(String? name, {IconData fallback = Icons.music_note_rounded}) {
+  if (name == null) return fallback;
+  return playlistIconOptions[name] ?? fallback;
+}
+
+/// Artistic cover supporting local image file, remote thumbnail URL,
+/// custom icon/color (for playlists), or vibrant gradient placeholder.
 class Cover extends StatelessWidget {
   final String seed;
   final double? size;
   final double radius;
-  const Cover({super.key, required this.seed, this.size, this.radius = Tk.rSm});
+  final String? imagePath;
+  final String? imageUrl;
+  final String? iconName;
+  final int? colorValue;
+
+  const Cover({
+    super.key,
+    required this.seed,
+    this.size,
+    this.radius = Tk.rSm,
+    this.imagePath,
+    this.imageUrl,
+    this.iconName,
+    this.colorValue,
+  });
 
   static const _palettes = [
     [Color(0xFFFF512F), Color(0xFFDD2476)], // Sunset Ember / Neon Coral
@@ -29,12 +76,21 @@ class Cover extends StatelessWidget {
     [Color(0xFF30CFD0), Color(0xFF330867)], // Ocean Horizon
   ];
 
-  static List<Color> _paletteFor(String s) {
+  static List<Color> _paletteFor(String s, int? colorValue) {
+    if (colorValue != null) {
+      final base = Color(colorValue);
+      final hsl = HSLColor.fromColor(base);
+      final darker = hsl.withLightness((hsl.lightness - 0.16).clamp(0.05, 0.9)).toColor();
+      return [base, darker];
+    }
     final idx = s.hashCode.abs() % _palettes.length;
     return _palettes[idx];
   }
 
-  static IconData _iconFor(String s) {
+  static IconData _iconFor(String s, String? iconName) {
+    if (iconName != null && playlistIconOptions.containsKey(iconName)) {
+      return playlistIconOptions[iconName]!;
+    }
     const icons = [
       Icons.music_note_rounded,
       Icons.album_rounded,
@@ -49,11 +105,11 @@ class Cover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = _paletteFor(seed);
-    final icon = _iconFor(seed);
+    final colors = _paletteFor(seed, colorValue);
+    final icon = _iconFor(seed, iconName);
     final dimension = size ?? 64.0;
 
-    final box = Container(
+    final fallback = DecoratedBox(
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
@@ -61,19 +117,10 @@ class Cover extends StatelessWidget {
           colors: colors,
         ),
         borderRadius: BorderRadius.circular(radius),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.16), width: 1),
-        boxShadow: [
-          BoxShadow(
-            color: colors.first.withValues(alpha: 0.25),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          ),
-        ],
       ),
       child: Stack(
         fit: StackFit.expand,
         children: [
-          // Glass sheen overlay
           DecoratedBox(
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(radius),
@@ -107,7 +154,132 @@ class Cover extends StatelessWidget {
       ),
     );
 
+    Widget content = fallback;
+    final hasLocalFile =
+        imagePath != null && imagePath!.isNotEmpty && File(imagePath!).existsSync();
+    if (hasLocalFile) {
+      content = ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: Image.file(
+          File(imagePath!),
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => fallback,
+        ),
+      );
+    } else if (imageUrl != null && imageUrl!.isNotEmpty) {
+      content = ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: Image.network(
+          imageUrl!,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => fallback,
+        ),
+      );
+    }
+
+    final box = Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.16), width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: colors.first.withValues(alpha: 0.25),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: content,
+    );
+
     return size == null ? AspectRatio(aspectRatio: 1, child: box) : SizedBox.square(dimension: size, child: box);
+  }
+}
+
+/// Intuitive download status icon used across SongTile and other views.
+class SongDownloadStatusIcon extends ConsumerWidget {
+  final Song song;
+  final bool interactive;
+
+  const SongDownloadStatusIcon({
+    super.key,
+    required this.song,
+    this.interactive = true,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final cs = Theme.of(context).colorScheme;
+    final task = ref.watch(
+      downloadsProvider.select(
+        (list) {
+          for (final t in list) {
+            if (t.song.id == song.id) return t;
+          }
+          return null;
+        },
+      ),
+    );
+
+    if (song.downloaded || task?.status == DownloadStatus.completed) {
+      return const Tooltip(
+        message: 'Baixada',
+        child: Icon(
+          Icons.check_circle_rounded,
+          size: 20,
+          color: Color(0xFF22C55E),
+        ),
+      );
+    }
+
+    if (task?.status == DownloadStatus.downloading) {
+      return Tooltip(
+        message: 'Baixando…',
+        child: SizedBox.square(
+          dimension: 18,
+          child: CircularProgressIndicator(
+            strokeWidth: 2.2,
+            value: task!.progress > 0 ? task.progress : null,
+            color: cs.primary,
+          ),
+        ),
+      );
+    }
+
+    if (task?.status == DownloadStatus.queued) {
+      return const Tooltip(
+        message: 'Na fila de download',
+        child: Icon(
+          Icons.schedule_rounded,
+          size: 20,
+          color: Color(0xFFF59E0B),
+        ),
+      );
+    }
+
+    if (task?.status == DownloadStatus.failed) {
+      final icon = Icon(Icons.error_rounded, size: 20, color: cs.error);
+      if (!interactive) return Tooltip(message: 'Erro ao baixar', child: icon);
+      return IconButton(
+        icon: icon,
+        tooltip: 'Erro no download — tocar para tentar de novo',
+        visualDensity: VisualDensity.compact,
+        onPressed: () => ref.read(downloadsProvider.notifier).retry(task!.id),
+      );
+    }
+
+    final icon = Icon(
+      Icons.download_for_offline_outlined,
+      size: 20,
+      color: cs.onSurfaceVariant,
+    );
+    if (!interactive) return Tooltip(message: 'Não baixada', child: icon);
+    return IconButton(
+      icon: icon,
+      tooltip: 'Baixar música',
+      visualDensity: VisualDensity.compact,
+      onPressed: () => ref.read(downloadsProvider.notifier).enqueue(song),
+    );
   }
 }
 
@@ -188,7 +360,13 @@ class SongTile extends ConsumerWidget {
         child: ListTile(
           onTap: () => ref.read(playerProvider.notifier).play(song, queue),
           contentPadding: const EdgeInsets.symmetric(horizontal: Tk.s12),
-          leading: Cover(seed: song.album, size: 48, radius: Tk.rSm),
+          leading: Cover(
+            seed: song.album,
+            size: 48,
+            radius: Tk.rSm,
+            imagePath: song.coverPath,
+            imageUrl: song.thumbnailUrl,
+          ),
         title: Text(
           song.title,
           maxLines: 1,
@@ -210,7 +388,7 @@ class SongTile extends ConsumerWidget {
               padding: const EdgeInsets.only(right: 8),
               child: Icon(Icons.graphic_eq_rounded, size: 18, color: cs.primary),
             ),
-          Icon(song.downloaded ? Icons.download_done_rounded : Icons.cloud_outlined, size: 18, color: cs.onSurfaceVariant),
+          SongDownloadStatusIcon(song: song),
           IconButton(
             icon: const Icon(Icons.more_vert_rounded, size: 20),
             tooltip: 'Opções',
@@ -244,7 +422,14 @@ class PlaylistCard extends StatelessWidget {
   Widget build(BuildContext context) => ListTile(
         onTap: onTap,
         contentPadding: const EdgeInsets.only(left: Tk.s16, right: Tk.s4),
-        leading: Cover(seed: playlist.id, size: 56, radius: Tk.rSm),
+        leading: Cover(
+          seed: playlist.id,
+          size: 56,
+          radius: Tk.rSm,
+          imagePath: playlist.coverPath,
+          iconName: playlist.iconName,
+          colorValue: playlist.colorValue,
+        ),
         title: Text(playlist.name, style: Theme.of(context).textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w600)),
         subtitle: Text('${playlist.songIds.length} músicas · ${fmtAgo(playlist.updatedAt)}', style: Theme.of(context).textTheme.bodySmall),
         trailing: IconButton(icon: const Icon(Icons.more_vert_rounded, size: 20), tooltip: 'Opções', onPressed: onMore),
@@ -258,11 +443,36 @@ class AlbumCard extends StatelessWidget {
   final String title, subtitle, seed;
   final double? width;
   final VoidCallback? onTap;
-  const AlbumCard({super.key, required this.title, required this.subtitle, required this.seed, this.width, this.onTap});
+  final String? imagePath;
+  final String? imageUrl;
+  final String? iconName;
+  final int? colorValue;
+
+  const AlbumCard({
+    super.key,
+    required this.title,
+    required this.subtitle,
+    required this.seed,
+    this.width,
+    this.onTap,
+    this.imagePath,
+    this.imageUrl,
+    this.iconName,
+    this.colorValue,
+  });
+
   @override
   Widget build(BuildContext context) {
     final column = Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-      Cover(seed: seed, size: width, radius: Tk.rMd),
+      Cover(
+        seed: seed,
+        size: width,
+        radius: Tk.rMd,
+        imagePath: imagePath,
+        imageUrl: imageUrl,
+        iconName: iconName,
+        colorValue: colorValue,
+      ),
       const SizedBox(height: Tk.s8),
       Text(title, maxLines: 1, overflow: TextOverflow.ellipsis,
           style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
@@ -320,16 +530,26 @@ class DownloadItem extends StatelessWidget {
     return ListTile(
       onTap: task.status == DownloadStatus.failed ? onRetry : null,
       contentPadding: const EdgeInsets.symmetric(horizontal: Tk.s16, vertical: Tk.s4),
-      leading: Cover(seed: task.song.album, size: 48, radius: Tk.rSm),
+      leading: Cover(
+        seed: task.song.album,
+        size: 48,
+        radius: Tk.rSm,
+        imagePath: task.coverPath ?? task.song.coverPath,
+        imageUrl: task.song.thumbnailUrl,
+      ),
       title: Text(task.song.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.bodyLarge?.copyWith(fontWeight: FontWeight.w600)),
       subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(task.song.artist, style: t.bodySmall),
         detail,
       ]),
       trailing: task.status == DownloadStatus.completed
-          ? null
+          ? const Icon(Icons.check_circle_rounded, color: Color(0xFF22C55E), size: 22)
           : IconButton(
-              icon: Icon(task.status == DownloadStatus.failed ? Icons.refresh_rounded : Icons.close_rounded, size: 20),
+              icon: Icon(
+                task.status == DownloadStatus.failed ? Icons.refresh_rounded : Icons.close_rounded,
+                size: 20,
+                color: task.status == DownloadStatus.failed ? cs.error : null,
+              ),
               tooltip: task.status == DownloadStatus.failed ? 'Tentar de novo' : 'Cancelar',
               onPressed: task.status == DownloadStatus.failed ? onRetry : onRemove),
     );
@@ -415,7 +635,16 @@ class MiniPlayer extends ConsumerWidget {
                       Padding(
                         padding: const EdgeInsets.fromLTRB(Tk.s8, Tk.s8, Tk.s4, Tk.s8),
                         child: Row(children: [
-                          Hero(tag: 'cover', child: Cover(seed: s.album, size: 42, radius: Tk.rSm)),
+                          Hero(
+                            tag: 'cover',
+                            child: Cover(
+                              seed: s.album,
+                              size: 42,
+                              radius: Tk.rSm,
+                              imagePath: s.coverPath,
+                              imageUrl: s.thumbnailUrl,
+                            ),
+                          ),
                           const SizedBox(width: Tk.s12),
                           Expanded(
                             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
