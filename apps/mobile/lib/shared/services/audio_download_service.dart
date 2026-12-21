@@ -196,15 +196,25 @@ class AudioDownloadService {
     final rawExt =
         (format.ext ?? 'm4a').replaceAll(RegExp(r'[^a-zA-Z0-9]'), '');
     final ext = rawExt.isEmpty ? 'm4a' : rawExt;
-    final baseFileName = _sanitizeFileName('${song.artist} - ${song.title}');
-    final filename = '$baseFileName.$ext';
-    final (baseDir, directory) = _resolveDestination(baseStorageDir);
-    final thumbUrl = (song.thumbnailUrl?.isNotEmpty == true)
-        ? song.thumbnailUrl
-        : metadata.thumbnailUrl;
+    final folderName = sanitizeFolderName(song.album);
+    final baseFileName = sanitizeFileName('${song.artist} - ${song.title}');
+    final filename = uniqueFilename(
+      baseName: baseFileName,
+      ext: ext,
+      directoryPath: _resolveAbsoluteDirPath(baseStorageDir, folderName),
+    );
+    final (baseDir, directory) = resolvePlaylistDestination(
+      baseStorageDir,
+      folderName,
+    );
+    // Prefer the track's own cover returned by yt-dlp metadata.
+    final thumbUrl = (metadata.thumbnailUrl?.isNotEmpty == true)
+        ? metadata.thumbnailUrl
+        : song.thumbnailUrl;
     final savedCoverPath = await _downloadCoverIfPossible(
       thumbUrl,
       baseStorageDir: baseStorageDir,
+      folderName: folderName,
       baseFileName: baseFileName,
     );
 
@@ -226,6 +236,7 @@ class AudioDownloadService {
   Future<String?> _downloadCoverIfPossible(
     String? url, {
     required String baseStorageDir,
+    required String folderName,
     required String baseFileName,
   }) async {
     if (url == null || url.trim().isEmpty) return null;
@@ -235,7 +246,7 @@ class AudioDownloadService {
     }
 
     try {
-      final coversDir = await _resolveCoversDir(baseStorageDir);
+      final coversDir = await _resolveCoversDir(baseStorageDir, folderName);
       final target = File(
         '${coversDir.path}${Platform.pathSeparator}$baseFileName.jpg',
       );
@@ -259,10 +270,15 @@ class AudioDownloadService {
     }
   }
 
-  Future<Directory> _resolveCoversDir(String baseStorageDir) async {
+  Future<Directory> _resolveCoversDir(
+    String baseStorageDir,
+    String folderName,
+  ) async {
     final trimmed = baseStorageDir.trim();
     if (trimmed.isNotEmpty && trimmed != '/storage/emulated/0/SoundDesk') {
-      final custom = Directory('$trimmed${Platform.pathSeparator}Covers');
+      final custom = Directory(
+        '$trimmed${Platform.pathSeparator}$folderName${Platform.pathSeparator}.covers',
+      );
       try {
         if (!await custom.exists()) {
           await custom.create(recursive: true);
@@ -272,7 +288,7 @@ class AudioDownloadService {
     }
     final appDocs = await getApplicationDocumentsDirectory();
     final dir = Directory(
-      '${appDocs.path}${Platform.pathSeparator}SoundDesk${Platform.pathSeparator}Covers',
+      '${appDocs.path}${Platform.pathSeparator}SoundDesk${Platform.pathSeparator}$folderName${Platform.pathSeparator}.covers',
     );
     if (!await dir.exists()) {
       await dir.create(recursive: true);
@@ -322,25 +338,87 @@ class AudioDownloadService {
   Future<bool> cancelBackgroundDownload(String taskId) =>
       _bgClient.cancel(taskId);
 
-  (bg.BaseDirectory, String) _resolveDestination(String baseStorageDir) {
+  static Future<String> resolvePlaylistDirPath(
+    String baseStorageDir,
+    String playlistName,
+  ) async {
+    final folder = sanitizeFolderName(playlistName);
+    final trimmed = baseStorageDir.trim();
+    if (trimmed.isNotEmpty && trimmed != '/storage/emulated/0/SoundDesk') {
+      return '$trimmed${Platform.pathSeparator}$folder';
+    }
+    try {
+      final appDocs = await getApplicationDocumentsDirectory();
+      return '${appDocs.path}${Platform.pathSeparator}SoundDesk${Platform.pathSeparator}$folder';
+    } catch (_) {
+      return '${Directory.systemTemp.path}${Platform.pathSeparator}SoundDesk${Platform.pathSeparator}$folder';
+    }
+  }
+
+  static String? _resolveAbsoluteDirPath(
+    String baseStorageDir,
+    String folderName,
+  ) {
+    final trimmed = baseStorageDir.trim();
+    if (trimmed.isNotEmpty && trimmed != '/storage/emulated/0/SoundDesk') {
+      return '$trimmed${Platform.pathSeparator}$folderName';
+    }
+    return null;
+  }
+
+  static (bg.BaseDirectory, String) resolvePlaylistDestination(
+    String baseStorageDir,
+    String folderName,
+  ) {
     final trimmed = baseStorageDir.trim();
     if (trimmed.isNotEmpty && trimmed != '/storage/emulated/0/SoundDesk') {
       return (
         bg.BaseDirectory.root,
-        '$trimmed${Platform.pathSeparator}Downloads',
+        '$trimmed${Platform.pathSeparator}$folderName',
       );
     }
     return (
       bg.BaseDirectory.applicationDocuments,
-      'SoundDesk/Downloads',
+      'SoundDesk/$folderName',
     );
   }
 
-  static String _sanitizeFileName(String raw) {
+  static String uniqueFilename({
+    required String baseName,
+    required String ext,
+    required String? directoryPath,
+  }) {
+    final candidate = '$baseName.$ext';
+    if (directoryPath == null || directoryPath.isEmpty) return candidate;
+    final dir = Directory(directoryPath);
+    if (!dir.existsSync()) return candidate;
+    if (!File('${dir.path}${Platform.pathSeparator}$candidate').existsSync()) {
+      return candidate;
+    }
+    for (var i = 2; i < 1000; i++) {
+      final numbered = '$baseName ($i).$ext';
+      if (!File('${dir.path}${Platform.pathSeparator}$numbered').existsSync()) {
+        return numbered;
+      }
+    }
+    return '${baseName}_${DateTime.now().millisecondsSinceEpoch}.$ext';
+  }
+
+  static String sanitizeFolderName(String raw) {
     final cleaned = raw
         .replaceAll(RegExp(r'[\\/:*?"<>|\r\n]+'), '_')
         .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-    return cleaned.isEmpty ? 'audio.m4a' : cleaned;
+        .trim()
+        .replaceAll(RegExp(r'^[. ]+|[. ]+$'), '');
+    return cleaned.isEmpty ? 'Playlist' : cleaned;
+  }
+
+  static String sanitizeFileName(String raw) {
+    final cleaned = raw
+        .replaceAll(RegExp(r'[\\/:*?"<>|\r\n]+'), '_')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim()
+        .replaceAll(RegExp(r'^[. ]+|[. ]+$'), '');
+    return cleaned.isEmpty ? 'audio' : cleaned;
   }
 }

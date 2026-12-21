@@ -1,9 +1,11 @@
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/providers.dart';
+import '../../shared/services/audio_download_service.dart';
 import '../../shared/widgets/components.dart';
 import 'playlists_screen.dart';
 
@@ -20,6 +22,11 @@ class PlaylistDetailScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(actions: [
+        AppIconButton(
+          icon: Icons.folder_open_rounded,
+          tooltip: 'Abrir pasta da playlist',
+          onPressed: () => _showPlaylistFolderDialog(context, ref, p.name),
+        ),
         AppIconButton(
           icon: Icons.more_vert_rounded,
           tooltip: 'Opções',
@@ -81,6 +88,44 @@ class PlaylistDetailScreen extends ConsumerWidget {
               : SongList(songs, playlistId: p.id),
         ),
       ]),
+    );
+  }
+
+  Future<void> _showPlaylistFolderDialog(
+    BuildContext context,
+    WidgetRef ref,
+    String playlistName,
+  ) async {
+    final baseDir = ref.read(storageLocationProvider);
+    final dirPath = await AudioDownloadService.resolvePlaylistDirPath(
+      baseDir,
+      playlistName,
+    );
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: const Text('Pasta da playlist'),
+        content: SelectableText(dirPath),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: dirPath));
+              if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Caminho copiado.')),
+                );
+              }
+            },
+            child: const Text('Copiar caminho'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx),
+            child: const Text('Fechar'),
+          ),
+        ],
+      ),
     );
   }
 }

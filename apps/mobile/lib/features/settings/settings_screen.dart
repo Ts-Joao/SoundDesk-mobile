@@ -212,10 +212,26 @@ class _StorageEditorState extends ConsumerState<_StorageEditor> {
           Expanded(child: OutlinedButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar'))),
           const SizedBox(width: Tk.s12),
           Expanded(child: FilledButton(
-            onPressed: () {
-              final err = ref.read(storageLocationProvider.notifier).trySet(_c.text);
-              if (err != null) { setState(() => _error = err); return; }
-              Navigator.pop(context);
+            onPressed: () async {
+              try {
+                final moved = await ref
+                    .read(storageLocationProvider.notifier)
+                    .setAndMigrate(_c.text);
+                if (!context.mounted) return;
+                Navigator.pop(context);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      moved > 0
+                          ? 'Diretório atualizado ($moved música(s) movida(s)).'
+                          : 'Diretório atualizado.',
+                    ),
+                  ),
+                );
+              } on FormatException catch (e) {
+                if (!mounted) return;
+                setState(() => _error = e.message);
+              }
             },
             child: const Text('Salvar'),
           )),

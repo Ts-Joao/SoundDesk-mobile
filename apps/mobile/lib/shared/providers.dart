@@ -137,6 +137,25 @@ class SongsNotifier extends AsyncNotifier<List<Song>> {
     _persist(next);
   }
 
+  void updateFilePaths(
+    Map<String, ({String? localPath, String? coverPath})> updates,
+  ) {
+    final current = state.valueOrNull;
+    if (current == null || updates.isEmpty) return;
+    final next = [
+      for (final s in current)
+        if (updates.containsKey(s.id))
+          s.copyWith(
+            localPath: updates[s.id]!.localPath ?? s.localPath,
+            coverPath: updates[s.id]!.coverPath ?? s.coverPath,
+          )
+        else
+          s,
+    ];
+    state = AsyncData(next);
+    _persist(next);
+  }
+
   void removeSong(String songId) {
     final current = state.valueOrNull;
     if (current == null) return;
@@ -391,7 +410,26 @@ final miniPlayerVisibleProvider =
   MiniPlayerVisibilityNotifier.new,
 );
 
-/// Root folder for SoundDesk/{Music,Albums,Playlists,Covers,Downloads}.
+/// Tracks whether the user completed first-launch setup (permissions + folder).
+class SetupCompletedNotifier extends Notifier<bool> {
+  static const _prefKey = 'sounddesk_setup_completed';
+
+  @override
+  bool build() =>
+      ref.watch(sharedPreferencesProvider)?.getBool(_prefKey) ?? false;
+
+  void complete() {
+    state = true;
+    ref.read(sharedPreferencesProvider)?.setBool(_prefKey, true);
+  }
+}
+
+final setupCompletedProvider =
+    NotifierProvider<SetupCompletedNotifier, bool>(
+  SetupCompletedNotifier.new,
+);
+
+/// Root folder where each playlist gets its own subfolder.
 class StorageLocationNotifier extends Notifier<String> {
   static const _prefKey = 'sounddesk_storage_location';
 
@@ -408,6 +446,100 @@ class StorageLocationNotifier extends Notifier<String> {
     state = p;
     ref.read(sharedPreferencesProvider)?.setString(_prefKey, p);
     return null;
+  }
+
+  /// Updates the root directory and migrates existing downloaded songs/covers.
+  /// Returns the number of moved audio files, or null if path validation fails.
+  Future<int> setAndMigrate(String path) async {
+    final oldDir = state;
+    final err = trySet(path);
+    if (err != null) {
+      throw FormatException(err);
+    }
+    final newDir = state;
+    if (oldDir == newDir) return 0;
+
+    final songs = ref.read(songsProvider).valueOrNull ?? const [];
+    final updates = <String, ({String? localPath, String? coverPath})>{};
+    var movedCount = 0;
+
+    for (final song in songs) {
+      final folder = AudioDownloadService.sanitizeFolderName(song.album);
+      final targetDir = Directory('$newDir${Platform.pathSeparator}$folder');
+      String? newLocalPath;
+      String? newCoverPath;
+
+      final oldAudio = song.localPath;
+      if (oldAudio != null && oldAudio.isNotEmpty) {
+        final src = File(oldAudio);
+        if (await src.exists()) {
+          if (!await targetDir.exists()) {
+            await targetDir.create(recursive: true);
+          }
+          final fileName = src.uri.pathSegments.isNotEmpty
+              ? src.uri.pathSegments.last
+              : '${AudioDownloadService.sanitizeFileName('${song.artist} - ${song.title}')}.m4a';
+          final dot = fileName.lastIndexOf('.');
+          final base = dot > 0 ? fileName.substring(0, dot) : fileName;
+          final ext = dot > 0 ? fileName.substring(dot + 1) : 'm4a';
+          final unique = AudioDownloadService.uniqueFilename(
+            baseName: base,
+            ext: ext,
+            directoryPath: targetDir.path,
+          );
+          final destPath = '${targetDir.path}${Platform.pathSeparator}$unique';
+          try {
+            await src.rename(destPath);
+            newLocalPath = destPath;
+            movedCount++;
+          } on FileSystemException {
+            try {
+              await src.copy(destPath);
+              await src.delete();
+              newLocalPath = destPath;
+              movedCount++;
+            } catch (_) {}
+          }
+        }
+      }
+
+      final oldCover = song.coverPath;
+      if (oldCover != null && oldCover.isNotEmpty) {
+        final srcCover = File(oldCover);
+        if (await srcCover.exists()) {
+          final coversDir = Directory(
+            '${targetDir.path}${Platform.pathSeparator}.covers',
+          );
+          if (!await coversDir.exists()) {
+            await coversDir.create(recursive: true);
+          }
+          final coverName = srcCover.uri.pathSegments.isNotEmpty
+              ? srcCover.uri.pathSegments.last
+              : '${AudioDownloadService.sanitizeFileName('${song.artist} - ${song.title}')}.jpg';
+          final destCover =
+              '${coversDir.path}${Platform.pathSeparator}$coverName';
+          try {
+            await srcCover.rename(destCover);
+            newCoverPath = destCover;
+          } on FileSystemException {
+            try {
+              await srcCover.copy(destCover);
+              await srcCover.delete();
+              newCoverPath = destCover;
+            } catch (_) {}
+          }
+        }
+      }
+
+      if (newLocalPath != null || newCoverPath != null) {
+        updates[song.id] = (localPath: newLocalPath, coverPath: newCoverPath);
+      }
+    }
+
+    if (updates.isNotEmpty) {
+      ref.read(songsProvider.notifier).updateFilePaths(updates);
+    }
+    return movedCount;
   }
 }
 
