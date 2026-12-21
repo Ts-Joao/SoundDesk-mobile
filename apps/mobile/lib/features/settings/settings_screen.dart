@@ -1,7 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/network/api_exception.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/format.dart';
 import '../../shared/providers.dart';
 
 class SettingsScreen extends ConsumerWidget {
@@ -18,6 +21,17 @@ class SettingsScreen extends ConsumerWidget {
     final offline = ref.watch(offlineProvider);
     final miniPlayerOn = ref.watch(miniPlayerVisibleProvider);
     final storagePath = ref.watch(storageLocationProvider);
+    final songs = ref.watch(songsProvider).valueOrNull ?? const [];
+    final downloadedCount = songs.where((s) => s.downloaded).length;
+    var usedBytes = 0;
+    for (final s in songs) {
+      if (s.localPath != null && s.localPath!.isNotEmpty) {
+        try {
+          final f = File(s.localPath!);
+          if (f.existsSync()) usedBytes += f.lengthSync();
+        } catch (_) {}
+      }
+    }
     final cs = Theme.of(context).colorScheme;
 
     Widget soon(IconData i, String t) => ListTile(enabled: false, leading: Icon(i), title: Text(t), trailing: const Text('Em breve'));
@@ -63,14 +77,22 @@ class SettingsScreen extends ConsumerWidget {
           trailing: const Icon(Icons.chevron_right_rounded),
           onTap: () => _showStorageSheet(context, ref),
         ),
-        const ListTile(leading: Icon(Icons.storage_outlined), title: Text('Espaço usado'),
-            subtitle: Text('1,2 GB usados por músicas baixadas')),
-        ListTile(leading: const Icon(Icons.download_outlined), title: const Text('Gerenciar downloads'),
-            subtitle: const Text('Limpar concluídos e falhas'),
-            onTap: () {
-              final n = ref.read(downloadsProvider.notifier);
-              for (final d in ref.read(downloadsProvider)) { if (d.status.name == 'completed' || d.status.name == 'failed') n.remove(d.id); }
-            }),
+        ListTile(
+          leading: const Icon(Icons.storage_outlined),
+          title: const Text('Espaço usado'),
+          subtitle: Text('${fmtMb(usedBytes)} · $downloadedCount música(s) baixada(s)'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.download_outlined),
+          title: const Text('Gerenciar downloads'),
+          subtitle: const Text('Limpar concluídos e falhas'),
+          onTap: () {
+            ref.read(downloadsProvider.notifier).clearFinished();
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Downloads finalizados removidos da lista.')),
+            );
+          },
+        ),
 
         _group(context, 'Conta e sincronização'),
         soon(Icons.person_outline_rounded, 'Conta'),
@@ -88,7 +110,7 @@ class SettingsScreen extends ConsumerWidget {
             value: offline, onChanged: ref.read(offlineProvider.notifier).set),
 
         _group(context, 'Sobre'),
-        const ListTile(leading: Icon(Icons.info_outline_rounded), title: Text('SoundDesk Mobile'), subtitle: Text('Versão 0.1.0')),
+        const ListTile(leading: Icon(Icons.info_outline_rounded), title: Text('SoundDesk'), subtitle: Text('Versão 0.1.0')),
       ]),
     );
   }

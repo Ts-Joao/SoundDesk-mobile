@@ -256,6 +256,23 @@ class _ImportedPlaylistView extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: t.bodySmall,
             ),
+            trailing: track.matched
+                ? Consumer(
+                    builder: (ctx, ref, _) => IconButton(
+                      icon: const Icon(Icons.download_rounded),
+                      tooltip: 'Baixar esta música',
+                      onPressed: () {
+                        ref.read(importControllerProvider.notifier).downloadSingleTrack(
+                              track,
+                              album: playlist.name ?? 'Importadas',
+                            );
+                        ScaffoldMessenger.of(ctx).showSnackBar(
+                          SnackBar(content: Text('Baixando ${track.title ?? 'música'}…')),
+                        );
+                      },
+                    ),
+                  )
+                : null,
           ),
       ],
     );

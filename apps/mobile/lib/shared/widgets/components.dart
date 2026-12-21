@@ -172,7 +172,8 @@ class AppSearchBar extends StatelessWidget {
 class SongTile extends ConsumerWidget {
   final Song song;
   final List<Song> queue;
-  const SongTile({super.key, required this.song, required this.queue});
+  final String? playlistId;
+  const SongTile({super.key, required this.song, required this.queue, this.playlistId});
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final cs = Theme.of(context).colorScheme;
@@ -213,7 +214,7 @@ class SongTile extends ConsumerWidget {
           IconButton(
             icon: const Icon(Icons.more_vert_rounded, size: 20),
             tooltip: 'Opções',
-            onPressed: () => showSongOptions(context, ref, song),
+            onPressed: () => showSongOptions(context, ref, song, playlistId: playlistId),
           ),
           ]),
         ),
@@ -224,12 +225,13 @@ class SongTile extends ConsumerWidget {
 
 class SongList extends StatelessWidget {
   final List<Song> songs;
-  const SongList(this.songs, {super.key});
+  final String? playlistId;
+  const SongList(this.songs, {super.key, this.playlistId});
   @override
   Widget build(BuildContext context) => ListView.builder(
         padding: const EdgeInsets.only(bottom: Tk.s16),
         itemCount: songs.length,
-        itemBuilder: (_, i) => SongTile(song: songs[i], queue: songs),
+        itemBuilder: (_, i) => SongTile(song: songs[i], queue: songs, playlistId: playlistId),
       );
 }
 
@@ -612,7 +614,7 @@ Future<bool> confirmDialog(BuildContext context, {required String title, require
     ) ??
     false;
 
-void showSongOptions(BuildContext context, WidgetRef ref, Song song) {
+void showSongOptions(BuildContext context, WidgetRef ref, Song song, {String? playlistId}) {
   showModalBottomSheet(
     context: context,
     builder: (sheet) => SafeArea(
@@ -634,6 +636,21 @@ void showSongOptions(BuildContext context, WidgetRef ref, Song song) {
               ref.read(downloadsProvider.notifier).enqueue(song);
               Navigator.pop(sheet);
             }),
+      if (playlistId != null)
+        ListTile(
+            leading: const Icon(Icons.playlist_remove_rounded),
+            title: const Text('Remover desta playlist'),
+            onTap: () {
+              ref.read(playlistsProvider.notifier).removeSong(playlistId, song.id);
+              Navigator.pop(sheet);
+            }),
+      ListTile(
+          leading: Icon(Icons.delete_outline_rounded, color: Theme.of(context).colorScheme.error),
+          title: Text('Remover da biblioteca', style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          onTap: () {
+            ref.read(songsProvider.notifier).removeSong(song.id);
+            Navigator.pop(sheet);
+          }),
     ])),
   );
 }
@@ -656,8 +673,8 @@ void showAddToPlaylist(BuildContext context, WidgetRef ref, Song song) {
             onTap: () async {
               final name = await showNameDialog(context, title: 'Nova playlist', confirm: 'Criar');
               if (name != null) {
-                ref.read(playlistsProvider.notifier).create(name);
-                ref.read(playlistsProvider.notifier).addSong(ref.read(playlistsProvider).first.id, song.id);
+                final created = ref.read(playlistsProvider.notifier).create(name);
+                ref.read(playlistsProvider.notifier).addSong(created.id, song.id);
               }
               if (sheet.mounted) Navigator.pop(sheet);
             }),

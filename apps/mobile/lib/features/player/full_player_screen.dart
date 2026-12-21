@@ -71,9 +71,13 @@ class FullPlayerScreen extends ConsumerWidget {
       ]),
       const SizedBox(height: Tk.s24),
       Slider(
-        value: p.position.inSeconds.toDouble().clamp(0, s.duration.inSeconds.toDouble()),
-        max: s.duration.inSeconds.toDouble(),
-        onChanged: (v) => n.seek(Duration(seconds: v.round())),
+        value: p.position.inSeconds
+            .toDouble()
+            .clamp(0, s.duration.inSeconds > 0 ? s.duration.inSeconds.toDouble() : 1.0),
+        max: s.duration.inSeconds > 0 ? s.duration.inSeconds.toDouble() : 1.0,
+        onChanged: s.duration.inSeconds > 0
+            ? (v) => n.seek(Duration(seconds: v.round()))
+            : null,
       ),
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: Tk.s8),

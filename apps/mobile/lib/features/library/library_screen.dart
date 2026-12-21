@@ -34,8 +34,6 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   @override
   Widget build(BuildContext context) {
     final songs = ref.watch(songsProvider);
-    // Albums/artists come from shared derived providers so switching tabs
-    // never re-scans the whole catalog — only songsProvider triggers that.
     final albums = ref.watch(albumsProvider);
     final artists = ref.watch(artistsProvider);
 
@@ -44,7 +42,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Biblioteca'),
-          actions: const [NowPlayingAction()],
+          actions: [
+            const NowPlayingAction(),
+            AppIconButton(icon: Icons.search_rounded, tooltip: 'Buscar online', onPressed: () => context.push('/search')),
+            AppIconButton(icon: Icons.add_link_rounded, tooltip: 'Importar link', onPressed: () => context.go('/import')),
+          ],
           bottom: const TabBar(tabs: [Tab(text: 'Músicas'), Tab(text: 'Artistas'), Tab(text: 'Álbuns'), Tab(text: 'Baixadas')]),
         ),
         body: Column(children: [
@@ -80,9 +82,13 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               error: (_, __) => ErrorState(message: 'Não foi possível ler sua biblioteca.', onRetry: () => ref.invalidate(songsProvider)),
               data: (all) {
                 if (all.isEmpty) {
-                  return EmptyState(icon: Icons.library_music_outlined, title: 'Sua biblioteca está vazia',
-                      message: 'Adicione ou baixe sua primeira música para começar a montar sua biblioteca.',
-                      actionLabel: 'Adicionar música', onAction: () {});
+                  return EmptyState(
+                    icon: Icons.library_music_outlined,
+                    title: 'Sua biblioteca está vazia',
+                    message: 'Importe uma playlist do Spotify/YouTube ou busque músicas para baixar.',
+                    actionLabel: 'Importar playlist ou música',
+                    onAction: () => context.go('/import'),
+                  );
                 }
                 final list = _apply(all);
                 final q = _q.toLowerCase();
@@ -105,8 +111,6 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                   filteredAlbums.isEmpty
                       ? const EmptyState(icon: Icons.search_off_rounded, title: 'Nada encontrado', message: 'Tente outro termo.')
                       : GridView.builder(
-                          // Max-extent delegate: columns adapt to screen width instead of a
-                          // fixed count, so the grid fills the row edge-to-edge on any device.
                           padding: const EdgeInsets.fromLTRB(Tk.s16, Tk.s12, Tk.s16, Tk.s24),
                           gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                               maxCrossAxisExtent: 168, mainAxisSpacing: Tk.s24, crossAxisSpacing: Tk.s16, childAspectRatio: 0.72),

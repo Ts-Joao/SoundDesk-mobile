@@ -39,7 +39,7 @@ class PlaylistsScreen extends ConsumerWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('Playlists'), actions: [
         const NowPlayingAction(),
-        AppIconButton(icon: Icons.file_download_outlined, tooltip: 'Importar playlist', onPressed: () => context.push('/import')),
+        AppIconButton(icon: Icons.file_download_outlined, tooltip: 'Importar playlist', onPressed: () => context.go('/import')),
       ]),
       floatingActionButton: Container(
         decoration: BoxDecoration(
