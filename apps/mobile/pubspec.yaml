@@ -12,6 +12,9 @@ dependencies:
   google_fonts: ^6.2.1
   collection: ^1.18.0
   dio: ^5.7.0
+  shared_preferences: ^2.5.6
+  path_provider: ^2.1.7
+  background_downloader: ^9.8.1
 dev_dependencies:
   flutter_test:
     sdk: flutter

@@ -39,15 +39,67 @@ class Song {
         thumbnailUrl: thumbnailUrl ?? this.thumbnailUrl,
         localPath: localPath ?? this.localPath,
       );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'artist': artist,
+        'album': album,
+        'durationSeconds': duration.inSeconds,
+        'downloaded': downloaded,
+        'videoId': videoId,
+        'thumbnailUrl': thumbnailUrl,
+        'localPath': localPath,
+      };
+
+  factory Song.fromJson(Map<String, dynamic> json) => Song(
+        id: json['id'] as String,
+        title: (json['title'] as String?) ?? 'Sem título',
+        artist: (json['artist'] as String?) ?? 'Artista desconhecido',
+        album: (json['album'] as String?) ?? 'Biblioteca',
+        duration: Duration(seconds: (json['durationSeconds'] as num?)?.toInt() ?? 0),
+        downloaded: (json['downloaded'] as bool?) ?? false,
+        videoId: json['videoId'] as String?,
+        thumbnailUrl: json['thumbnailUrl'] as String?,
+        localPath: json['localPath'] as String?,
+      );
 }
 
 class Playlist {
   final String id, name;
   final List<String> songIds;
   final DateTime updatedAt;
-  const Playlist({required this.id, required this.name, required this.songIds, required this.updatedAt});
-  Playlist copyWith({String? name, List<String>? songIds}) =>
-      Playlist(id: id, name: name ?? this.name, songIds: songIds ?? this.songIds, updatedAt: DateTime.now());
+
+  const Playlist({
+    required this.id,
+    required this.name,
+    required this.songIds,
+    required this.updatedAt,
+  });
+
+  Playlist copyWith({String? name, List<String>? songIds}) => Playlist(
+        id: id,
+        name: name ?? this.name,
+        songIds: songIds ?? this.songIds,
+        updatedAt: DateTime.now(),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'songIds': songIds,
+        'updatedAt': updatedAt.toIso8601String(),
+      };
+
+  factory Playlist.fromJson(Map<String, dynamic> json) => Playlist(
+        id: json['id'] as String,
+        name: (json['name'] as String?) ?? 'Playlist',
+        songIds: (json['songIds'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+        updatedAt: DateTime.tryParse((json['updatedAt'] as String?) ?? '') ??
+            DateTime.now(),
+      );
 }
 
 enum DownloadStatus { downloading, queued, completed, failed }
@@ -88,4 +140,31 @@ class DownloadTask {
         localPath: localPath ?? this.localPath,
         errorMessage: errorMessage ?? this.errorMessage,
       );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'song': song.toJson(),
+        'status': status.name,
+        'received': received,
+        'total': total,
+        'localPath': localPath,
+        'errorMessage': errorMessage,
+      };
+
+  factory DownloadTask.fromJson(Map<String, dynamic> json) {
+    final rawStatus = (json['status'] as String?) ?? 'queued';
+    final parsedStatus = DownloadStatus.values.firstWhere(
+      (s) => s.name == rawStatus,
+      orElse: () => DownloadStatus.failed,
+    );
+    return DownloadTask(
+      id: json['id'] as String,
+      song: Song.fromJson(json['song'] as Map<String, dynamic>),
+      status: parsedStatus,
+      received: (json['received'] as num?)?.toInt() ?? 0,
+      total: (json['total'] as num?)?.toInt() ?? 0,
+      localPath: json['localPath'] as String?,
+      errorMessage: json['errorMessage'] as String?,
+    );
+  }
 }
