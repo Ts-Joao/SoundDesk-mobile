@@ -6,6 +6,7 @@ import 'package:background_downloader/background_downloader.dart' as bg;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:just_audio/just_audio.dart' as ja;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/config/api_config.dart';
@@ -894,28 +895,93 @@ class PlayerState {
 }
 
 class PlayerNotifier extends Notifier<PlayerState> {
-  Timer? _timer;
+  ja.AudioPlayer? _audioPlayer;
+  StreamSubscription<Duration>? _posSub;
+  StreamSubscription<ja.PlayerState>? _stateSub;
+  Timer? _fallbackTimer;
+  bool _usingNativeAudio = false;
+  bool _disposed = false;
+
   @override
   PlayerState build() {
-    ref.onDispose(() => _timer?.cancel());
+    _disposed = false;
+    ref.onDispose(() {
+      _disposed = true;
+      _fallbackTimer?.cancel();
+      _posSub?.cancel();
+      _stateSub?.cancel();
+      _audioPlayer?.dispose();
+    });
     return const PlayerState();
   }
 
+  ja.AudioPlayer? _ensurePlayer() {
+    if (_audioPlayer != null) return _audioPlayer;
+    try {
+      final player = ja.AudioPlayer();
+      _audioPlayer = player;
+      _posSub = player.positionStream.listen((pos) {
+        if (!_disposed && _usingNativeAudio) {
+          state = state.copyWith(position: pos);
+        }
+      });
+      _stateSub = player.playerStateStream.listen((ps) {
+        if (_disposed || !_usingNativeAudio) return;
+        if (ps.processingState == ja.ProcessingState.completed) {
+          skip(1);
+        } else {
+          state = state.copyWith(playing: ps.playing);
+        }
+      });
+      return player;
+    } on MissingPluginException {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   void play(Song s, List<Song> queue) {
+    _fallbackTimer?.cancel();
     state = PlayerState(
       song: s,
       queue: queue,
       playing: true,
+      position: Duration.zero,
       volume: state.volume,
     );
-    _start();
+    unawaited(_loadAndPlay(s));
   }
 
-  void _start() {
-    _timer?.cancel();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+  Future<void> _loadAndPlay(Song s) async {
+    final path = s.localPath;
+    if (path != null && path.isNotEmpty && File(path).existsSync()) {
+      final player = _ensurePlayer();
+      if (player != null) {
+        try {
+          _usingNativeAudio = true;
+          await player.setVolume(state.volume);
+          await player.setFilePath(path);
+          if (_disposed || state.song?.id != s.id) return;
+          await player.play();
+          return;
+        } on MissingPluginException {
+          _usingNativeAudio = false;
+        } catch (_) {
+          _usingNativeAudio = false;
+        }
+      }
+    }
+
+    _usingNativeAudio = false;
+    _startFallbackClock();
+  }
+
+  void _startFallbackClock() {
+    _fallbackTimer?.cancel();
+    _fallbackTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       final s = state.song;
-      if (s == null) return;
+      if (s == null || _disposed) return;
       final next = state.position + const Duration(seconds: 1);
       if (s.duration > Duration.zero && next >= s.duration) {
         skip(1);
@@ -927,10 +993,20 @@ class PlayerNotifier extends Notifier<PlayerState> {
 
   void toggle() {
     if (state.song == null) return;
+    if (_usingNativeAudio && _audioPlayer != null) {
+      if (state.playing) {
+        unawaited(_audioPlayer!.pause());
+      } else {
+        unawaited(_audioPlayer!.play());
+      }
+      state = state.copyWith(playing: !state.playing);
+      return;
+    }
+
     if (state.playing) {
-      _timer?.cancel();
+      _fallbackTimer?.cancel();
     } else {
-      _start();
+      _startFallbackClock();
     }
     state = state.copyWith(playing: !state.playing);
   }
@@ -940,24 +1016,44 @@ class PlayerNotifier extends Notifier<PlayerState> {
     if (s == null || state.queue.isEmpty) return;
     if (dir < 0 && state.position.inSeconds > 3) return seek(Duration.zero);
     final i = state.queue.indexWhere((e) => e.id == s.id);
-    final n = state.queue[(i + dir) % state.queue.length];
-    state = state.copyWith(song: n, position: Duration.zero);
+    final currentIndex = i < 0 ? 0 : i;
+    final nextIndex = (currentIndex + dir) % state.queue.length;
+    final nextSong = state.queue[nextIndex];
+    play(nextSong, state.queue);
   }
 
   void stop() {
-    _timer?.cancel();
-    _timer = null;
+    _fallbackTimer?.cancel();
+    _fallbackTimer = null;
+    if (_usingNativeAudio && _audioPlayer != null) {
+      unawaited(_audioPlayer!.stop());
+    }
     state = state.copyWith(playing: false);
   }
 
   void close() {
-    _timer?.cancel();
-    _timer = null;
+    _fallbackTimer?.cancel();
+    _fallbackTimer = null;
+    _usingNativeAudio = false;
+    if (_audioPlayer != null) {
+      unawaited(_audioPlayer!.stop());
+    }
     state = const PlayerState();
   }
 
-  void seek(Duration d) => state = state.copyWith(position: d);
-  void setVolume(double v) => state = state.copyWith(volume: v);
+  void seek(Duration d) {
+    if (_usingNativeAudio && _audioPlayer != null) {
+      unawaited(_audioPlayer!.seek(d));
+    }
+    state = state.copyWith(position: d);
+  }
+
+  void setVolume(double v) {
+    if (_audioPlayer != null) {
+      unawaited(_audioPlayer!.setVolume(v));
+    }
+    state = state.copyWith(volume: v);
+  }
 }
 
 final playerProvider =

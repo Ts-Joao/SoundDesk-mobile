@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/network/api_exception.dart';
@@ -156,6 +157,34 @@ class _StorageEditorState extends ConsumerState<_StorageEditor> {
   String? _error;
 
   @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickDirectory() async {
+    try {
+      // Uses filesystem path because AudioDownloadService stores files via BaseDirectory.root.
+      // ignore: deprecated_member_use
+      final selected = await FilePicker.getDirectoryPath(
+        dialogTitle: 'Escolher pasta de armazenamento',
+        initialDirectory: _c.text.trim().isNotEmpty ? _c.text.trim() : null,
+      );
+      if (selected != null && selected.trim().isNotEmpty && mounted) {
+        setState(() {
+          _c.text = selected.trim();
+          _error = null;
+        });
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'Não foi possível abrir o seletor de pastas.';
+      });
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     return Padding(
@@ -171,12 +200,10 @@ class _StorageEditorState extends ConsumerState<_StorageEditor> {
           onChanged: (_) => setState(() => _error = null),
         ),
         const SizedBox(height: Tk.s12),
-        // On-device UI has no folder browser here; the real implementation swaps
-        // this row for file_picker's directory picker (Android SAF / iOS docs).
         OutlinedButton.icon(
-          onPressed: () => setState(() => _c.text = '/storage/emulated/0/Documents/SoundDesk'),
+          onPressed: _pickDirectory,
           icon: const Icon(Icons.drive_folder_upload_outlined, size: 18),
-          label: const Text('Alterar diretório'),
+          label: const Text('Escolher pasta'),
         ),
         const SizedBox(height: Tk.s16),
         Wrap(spacing: Tk.s8, runSpacing: Tk.s4, children: [for (final f in storageSubfolders) Chip(label: Text(f), visualDensity: VisualDensity.compact)]),
