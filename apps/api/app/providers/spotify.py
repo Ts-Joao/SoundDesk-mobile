@@ -283,8 +283,14 @@ class SpotifyProvider(ImportProvider):
         base_track: Dict[str, Any],
         match: Any,
     ) -> Dict[str, Any]:
+        # Prefer the song's own thumbnail from yt-dlp over any playlist fallback.
+        thumbnail_url = (
+            getattr(match, "thumbnail_url", None)
+            or base_track.get("thumbnail_url")
+        )
         return {
             **base_track,
+            "thumbnail_url": thumbnail_url,
             "source": "spotify",
             "source_url": match.youtube_url,
             "youtube_url": match.youtube_url,
@@ -338,7 +344,7 @@ class SpotifyProvider(ImportProvider):
         for item in raw_items:
             if not isinstance(item, dict):
                 continue
-            formatted = self._format_embed_track(item, fallback_cover=cover_url)
+            formatted = self._format_embed_track(item)
             if formatted:
                 raw_tracks.append(formatted)
                 if len(raw_tracks) >= max_tracks:
