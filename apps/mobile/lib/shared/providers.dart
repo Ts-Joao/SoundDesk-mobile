@@ -1,7 +1,13 @@
 import 'dart:async';
-import 'package:dio/dio.dart';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:background_downloader/background_downloader.dart' as bg;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
 import '../core/config/api_config.dart';
 import '../core/network/api_client.dart';
 import '../core/network/api_exception.dart';
@@ -14,10 +20,20 @@ import 'models/api_models.dart';
 import 'models/models.dart';
 import 'services/audio_download_service.dart';
 
-// ---- Infra & API ----
+// ---- Persistence & Infra ----
+final sharedPreferencesProvider = Provider<SharedPreferences?>((_) => null);
+
 class ApiBaseUrlNotifier extends Notifier<String> {
+  static const _prefKey = 'sounddesk_api_base_url';
+
   @override
-  String build() => ApiConfig.baseUrl;
+  String build() {
+    final saved = ref.watch(sharedPreferencesProvider)?.getString(_prefKey);
+    if (saved != null && saved.trim().isNotEmpty) {
+      return ApiConfig.normalize(saved);
+    }
+    return ApiConfig.baseUrl;
+  }
 
   String? trySet(String url) {
     final normalized = ApiConfig.normalize(url);
@@ -29,6 +45,7 @@ class ApiBaseUrlNotifier extends Notifier<String> {
     }
     state = normalized;
     ref.read(apiClientProvider).setBaseUrl(normalized);
+    ref.read(sharedPreferencesProvider)?.setString(_prefKey, normalized);
     return null;
   }
 }
@@ -36,7 +53,11 @@ class ApiBaseUrlNotifier extends Notifier<String> {
 final apiBaseUrlProvider =
     NotifierProvider<ApiBaseUrlNotifier, String>(ApiBaseUrlNotifier.new);
 
-final apiClientProvider = Provider<ApiClient>((_) => ApiClient());
+final apiClientProvider = Provider<ApiClient>((ref) {
+  final savedUrl =
+      ref.read(sharedPreferencesProvider)?.getString('sounddesk_api_base_url');
+  return ApiClient(baseUrl: savedUrl);
+});
 
 final importRepositoryProvider = Provider<ImportRepository>(
   (ref) => ImportRepository(ref.watch(apiClientProvider)),
@@ -54,19 +75,35 @@ final matchingRepositoryProvider = Provider<MatchingRepository>(
   (ref) => MatchingRepository(ref.watch(apiClientProvider)),
 );
 
+final backgroundDownloaderClientProvider = Provider<BackgroundDownloaderClient>(
+  (_) => NativeBackgroundDownloaderClient(),
+);
+
 final audioDownloadServiceProvider = Provider<AudioDownloadService>(
   (ref) => AudioDownloadService(
-    client: ref.watch(apiClientProvider),
     metadataRepo: ref.watch(metadataRepositoryProvider),
     matchingRepo: ref.watch(matchingRepositoryProvider),
+    bgClient: ref.watch(backgroundDownloaderClientProvider),
   ),
 );
 
-final libraryRepositoryProvider = Provider<LibraryRepository>((_) => LocalLibraryRepository());
+final libraryRepositoryProvider = Provider<LibraryRepository>(
+  (ref) => LocalLibraryRepository(prefs: ref.watch(sharedPreferencesProvider)),
+);
 
 class SongsNotifier extends AsyncNotifier<List<Song>> {
   @override
-  Future<List<Song>> build() => ref.watch(libraryRepositoryProvider).songs();
+  FutureOr<List<Song>> build() {
+    final repo = ref.watch(libraryRepositoryProvider);
+    if (repo is LocalLibraryRepository) {
+      return repo.readSongsSync();
+    }
+    return repo.songs();
+  }
+
+  void _persist(List<Song> songs) {
+    unawaited(ref.read(libraryRepositoryProvider).saveSongs(songs));
+  }
 
   void addSongs(List<Song> newSongs) {
     final current = state.valueOrNull ?? const [];
@@ -76,20 +113,45 @@ class SongsNotifier extends AsyncNotifier<List<Song>> {
         if (!existingIds.contains(s.id)) s,
     ];
     if (toAdd.isEmpty) return;
-    state = AsyncData([...toAdd, ...current]);
+    final next = [...toAdd, ...current];
+    state = AsyncData(next);
+    _persist(next);
   }
 
   void markDownloaded(String songId, {String? localPath}) {
     final current = state.valueOrNull;
     if (current == null) return;
-    state = AsyncData([
+    final next = [
       for (final s in current)
-        if (s.id == songId) s.copyWith(downloaded: true, localPath: localPath) else s,
-    ]);
+        if (s.id == songId)
+          s.copyWith(downloaded: true, localPath: localPath)
+        else
+          s,
+    ];
+    state = AsyncData(next);
+    _persist(next);
+  }
+
+  void removeSong(String songId) {
+    final current = state.valueOrNull;
+    if (current == null) return;
+    final target = current.where((s) => s.id == songId).firstOrNull;
+    if (target?.localPath != null && target!.localPath!.isNotEmpty) {
+      try {
+        final file = File(target.localPath!);
+        if (file.existsSync()) file.deleteSync();
+      } catch (_) {}
+    }
+    final next = current.where((s) => s.id != songId).toList();
+    state = AsyncData(next);
+    _persist(next);
+    ref.read(playlistsProvider.notifier).removeSongFromAll(songId);
+    ref.read(downloadsProvider.notifier).remove('d$songId');
   }
 }
 
-final songsProvider = AsyncNotifierProvider<SongsNotifier, List<Song>>(SongsNotifier.new);
+final songsProvider =
+    AsyncNotifierProvider<SongsNotifier, List<Song>>(SongsNotifier.new);
 
 /// Derived, cached by Riverpod: only recomputes when the song list actually
 /// changes, so Library/Albums tab switches don't re-scan the catalog.
@@ -99,7 +161,10 @@ final albumsProvider = Provider<List<AlbumInfo>>((ref) {
   for (final s in songs) {
     byAlbum.putIfAbsent(s.album, () => []).add(s);
   }
-  return [for (final e in byAlbum.entries) AlbumInfo(name: e.key, artist: e.value.first.artist, songs: e.value)];
+  return [
+    for (final e in byAlbum.entries)
+      AlbumInfo(name: e.key, artist: e.value.first.artist, songs: e.value),
+  ];
 });
 
 final artistsProvider = Provider<Map<String, int>>((ref) {
@@ -114,7 +179,11 @@ final artistsProvider = Provider<Map<String, int>>((ref) {
 class AlbumInfo {
   final String name, artist;
   final List<Song> songs;
-  const AlbumInfo({required this.name, required this.artist, required this.songs});
+  const AlbumInfo({
+    required this.name,
+    required this.artist,
+    required this.songs,
+  });
 }
 
 // ---- Import Controller (API) ----
@@ -166,13 +235,18 @@ class ImportController extends AsyncNotifier<ImportResultData?> {
 
     if (current.playlist != null) {
       final pl = current.playlist!;
-      final plName = (pl.name?.trim().isNotEmpty == true) ? pl.name!.trim() : 'Playlist importada';
-      final converted = <Song>[];
-      for (var i = 0; i < pl.tracks.length; i++) {
-        converted.add(_toSong(pl.tracks[i], album: plName, index: i));
-      }
+      final plName = (pl.name?.trim().isNotEmpty == true)
+          ? pl.name!.trim()
+          : 'Playlist importada';
+      final converted = <Song>[
+        for (var i = 0; i < pl.tracks.length; i++)
+          toSong(pl.tracks[i], album: plName, index: i),
+      ];
       songsNotifier.addSongs(converted);
-      playlistsNotifier.createWithSongs(plName, [for (final s in converted) s.id]);
+      playlistsNotifier.createWithSongs(
+        plName,
+        [for (final s in converted) s.id],
+      );
       if (downloadMatched) {
         for (final s in converted) {
           if (s.videoId != null && s.videoId!.isNotEmpty) {
@@ -181,14 +255,22 @@ class ImportController extends AsyncNotifier<ImportResultData?> {
         }
       }
     } else if (current.track != null) {
-      final song = _toSong(current.track!, album: 'Importadas', index: 0);
+      final song = toSong(current.track!, album: 'Importadas', index: 0);
       songsNotifier.addSongs([song]);
-      if (downloadMatched && song.videoId != null && song.videoId!.isNotEmpty) {
+      if (downloadMatched &&
+          song.videoId != null &&
+          song.videoId!.isNotEmpty) {
         downloadsNotifier.enqueue(song);
       }
     }
 
     state = AsyncData(current.copyWith(savedToLibrary: true));
+  }
+
+  void downloadSingleTrack(ImportedTrack track, {required String album}) {
+    final song = toSong(track, album: album, index: 0);
+    ref.read(songsProvider.notifier).addSongs([song]);
+    ref.read(downloadsProvider.notifier).enqueue(song);
   }
 
   void reset() {
@@ -207,7 +289,11 @@ class ImportController extends AsyncNotifier<ImportResultData?> {
     return false;
   }
 
-  static Song _toSong(ImportedTrack t, {required String album, required int index}) {
+  static Song toSong(
+    ImportedTrack t, {
+    required String album,
+    required int index,
+  }) {
     final id = t.videoId?.isNotEmpty == true
         ? 'yt_${t.videoId}'
         : (t.id?.isNotEmpty == true
@@ -215,8 +301,11 @@ class ImportController extends AsyncNotifier<ImportResultData?> {
             : 'imp_${DateTime.now().microsecondsSinceEpoch}_$index');
     return Song(
       id: id,
-      title: (t.title?.trim().isNotEmpty == true) ? t.title!.trim() : 'Sem título',
-      artist: (t.artist?.trim().isNotEmpty == true) ? t.artist!.trim() : 'Artista desconhecido',
+      title:
+          (t.title?.trim().isNotEmpty == true) ? t.title!.trim() : 'Sem título',
+      artist: (t.artist?.trim().isNotEmpty == true)
+          ? t.artist!.trim()
+          : 'Artista desconhecido',
       album: album,
       duration: Duration(seconds: t.duration ?? 0),
       downloaded: false,
@@ -227,46 +316,84 @@ class ImportController extends AsyncNotifier<ImportResultData?> {
 }
 
 final importControllerProvider =
-    AsyncNotifierProvider<ImportController, ImportResultData?>(ImportController.new);
+    AsyncNotifierProvider<ImportController, ImportResultData?>(
+  ImportController.new,
+);
 
 // ---- Settings ----
 class ThemeModeNotifier extends Notifier<ThemeMode> {
+  static const _prefKey = 'sounddesk_theme_mode';
+
   @override
-  ThemeMode build() => ThemeMode.system; // persist with SQLite/shared_prefs later
-  void set(ThemeMode m) => state = m;
+  ThemeMode build() {
+    final raw = ref.watch(sharedPreferencesProvider)?.getString(_prefKey);
+    return ThemeMode.values.firstWhere(
+      (m) => m.name == raw,
+      orElse: () => ThemeMode.system,
+    );
+  }
+
+  void set(ThemeMode m) {
+    state = m;
+    ref.read(sharedPreferencesProvider)?.setString(_prefKey, m.name);
+  }
 }
-final themeModeProvider = NotifierProvider<ThemeModeNotifier, ThemeMode>(ThemeModeNotifier.new);
+
+final themeModeProvider =
+    NotifierProvider<ThemeModeNotifier, ThemeMode>(ThemeModeNotifier.new);
 
 class BoolNotifier extends Notifier<bool> {
   @override
   bool build() => false;
   void set(bool v) => state = v;
 }
+
 /// Demo switch; replace with connectivity_plus.
 final offlineProvider = NotifierProvider<BoolNotifier, bool>(BoolNotifier.new);
 
 class QualityNotifier extends Notifier<String> {
+  static const _prefKey = 'sounddesk_audio_quality';
+
   @override
-  String build() => 'Alta';
-  void set(String v) => state = v;
+  String build() =>
+      ref.watch(sharedPreferencesProvider)?.getString(_prefKey) ?? 'Alta';
+
+  void set(String v) {
+    state = v;
+    ref.read(sharedPreferencesProvider)?.setString(_prefKey, v);
+  }
 }
-final audioQualityProvider = NotifierProvider<QualityNotifier, String>(QualityNotifier.new);
+
+final audioQualityProvider =
+    NotifierProvider<QualityNotifier, String>(QualityNotifier.new);
 
 /// Whether the persistent mini player shows above the nav bar.
-/// Settings → Player → "Mostrar mini player".
 class MiniPlayerVisibilityNotifier extends Notifier<bool> {
+  static const _prefKey = 'sounddesk_mini_player_visible';
+
   @override
-  bool build() => true; // persist with SharedPreferences later
-  void set(bool v) => state = v;
+  bool build() =>
+      ref.watch(sharedPreferencesProvider)?.getBool(_prefKey) ?? true;
+
+  void set(bool v) {
+    state = v;
+    ref.read(sharedPreferencesProvider)?.setBool(_prefKey, v);
+  }
 }
-final miniPlayerVisibleProvider = NotifierProvider<MiniPlayerVisibilityNotifier, bool>(MiniPlayerVisibilityNotifier.new);
+
+final miniPlayerVisibleProvider =
+    NotifierProvider<MiniPlayerVisibilityNotifier, bool>(
+  MiniPlayerVisibilityNotifier.new,
+);
 
 /// Root folder for SoundDesk/{Music,Albums,Playlists,Covers,Downloads}.
-/// Backed today by a plain string; swap for path_provider + file_picker
-/// (Android SAF / iOS document picker) without touching the UI.
 class StorageLocationNotifier extends Notifier<String> {
+  static const _prefKey = 'sounddesk_storage_location';
+
   @override
-  String build() => '/storage/emulated/0/SoundDesk';
+  String build() =>
+      ref.watch(sharedPreferencesProvider)?.getString(_prefKey) ??
+      '/storage/emulated/0/SoundDesk';
 
   /// Returns null (accepted) or an error message.
   String? trySet(String path) {
@@ -274,17 +401,32 @@ class StorageLocationNotifier extends Notifier<String> {
     if (!p.startsWith('/')) return 'Informe um caminho absoluto.';
     if (p.length < 3) return 'Caminho muito curto.';
     state = p;
+    ref.read(sharedPreferencesProvider)?.setString(_prefKey, p);
     return null;
   }
 }
-final storageLocationProvider = NotifierProvider<StorageLocationNotifier, String>(StorageLocationNotifier.new);
-const storageSubfolders = ['Music', 'Albums', 'Playlists', 'Covers', 'Downloads'];
+
+final storageLocationProvider =
+    NotifierProvider<StorageLocationNotifier, String>(
+  StorageLocationNotifier.new,
+);
+const storageSubfolders = [
+  'Music',
+  'Albums',
+  'Playlists',
+  'Covers',
+  'Downloads',
+];
 
 // ---- Playlists ----
 class PlaylistsNotifier extends Notifier<List<Playlist>> {
   @override
   List<Playlist> build() {
-    ref.read(libraryRepositoryProvider).playlists().then((v) {
+    final repo = ref.watch(libraryRepositoryProvider);
+    if (repo is LocalLibraryRepository) {
+      return repo.readPlaylistsSync();
+    }
+    repo.playlists().then((v) {
       if (v.isNotEmpty && state.isEmpty) {
         state = v;
       }
@@ -292,40 +434,96 @@ class PlaylistsNotifier extends Notifier<List<Playlist>> {
     return const [];
   }
 
-  void create(String name) => createWithSongs(name, const []);
+  void _persist(List<Playlist> lists) {
+    unawaited(ref.read(libraryRepositoryProvider).savePlaylists(lists));
+  }
 
-  void createWithSongs(String name, List<String> songIds) => state = [
-        Playlist(
-          id: 'p${DateTime.now().microsecondsSinceEpoch}',
-          name: name,
-          songIds: songIds,
-          updatedAt: DateTime.now(),
-        ),
-        ...state,
-      ];
+  Playlist create(String name) => createWithSongs(name, const []);
 
-  void rename(String id, String name) => state = [for (final p in state) p.id == id ? p.copyWith(name: name) : p];
-  void delete(String id) => state = state.where((p) => p.id != id).toList();
-  void addSong(String id, String songId) => state = [
-        for (final p in state)
-          if (p.id == id && !p.songIds.contains(songId)) p.copyWith(songIds: [...p.songIds, songId]) else p
-      ];
+  Playlist createWithSongs(String name, List<String> songIds) {
+    final created = Playlist(
+      id: 'p${DateTime.now().microsecondsSinceEpoch}',
+      name: name,
+      songIds: songIds,
+      updatedAt: DateTime.now(),
+    );
+    state = [created, ...state];
+    _persist(state);
+    return created;
+  }
+
+  void rename(String id, String name) {
+    state = [
+      for (final p in state) p.id == id ? p.copyWith(name: name) : p,
+    ];
+    _persist(state);
+  }
+
+  void delete(String id) {
+    state = state.where((p) => p.id != id).toList();
+    _persist(state);
+  }
+
+  void addSong(String id, String songId) {
+    state = [
+      for (final p in state)
+        if (p.id == id && !p.songIds.contains(songId))
+          p.copyWith(songIds: [...p.songIds, songId])
+        else
+          p,
+    ];
+    _persist(state);
+  }
+
+  void removeSong(String playlistId, String songId) {
+    state = [
+      for (final p in state)
+        if (p.id == playlistId)
+          p.copyWith(
+            songIds: p.songIds.where((id) => id != songId).toList(),
+          )
+        else
+          p,
+    ];
+    _persist(state);
+  }
+
+  void removeSongFromAll(String songId) {
+    final hasAny = state.any((p) => p.songIds.contains(songId));
+    if (!hasAny) return;
+    state = [
+      for (final p in state)
+        p.songIds.contains(songId)
+            ? p.copyWith(
+                songIds: p.songIds.where((id) => id != songId).toList(),
+              )
+            : p,
+    ];
+    _persist(state);
+  }
 }
-final playlistsProvider = NotifierProvider<PlaylistsNotifier, List<Playlist>>(PlaylistsNotifier.new);
 
-// ---- Downloads (real API/Dio download + mock fallback) ----
+final playlistsProvider =
+    NotifierProvider<PlaylistsNotifier, List<Playlist>>(PlaylistsNotifier.new);
+
+// ---- Downloads (native background downloader + notification + persistence) ----
 class DownloadsNotifier extends Notifier<List<DownloadTask>> {
-  final Map<String, CancelToken> _cancelTokens = {};
+  final Set<String> _preparingIds = {};
+  final Set<String> _canceledBeforeEnqueue = {};
+  bool _bgReady = false;
+  bool _disposed = false;
+  Future<void>? _bgInitFuture;
 
   @override
   List<DownloadTask> build() {
-    ref.onDispose(() {
-      for (final token in _cancelTokens.values) {
-        token.cancel();
-      }
-      _cancelTokens.clear();
-    });
-    ref.read(libraryRepositoryProvider).downloads().then((v) {
+    _disposed = false;
+    ref.onDispose(() => _disposed = true);
+    final repo = ref.watch(libraryRepositoryProvider);
+    unawaited(_ensureBackgroundReady());
+    if (repo is LocalLibraryRepository) {
+      return repo.readDownloadsSync();
+    }
+    repo.downloads().then((v) {
       if (v.isNotEmpty && state.isEmpty) {
         state = v;
       }
@@ -333,152 +531,366 @@ class DownloadsNotifier extends Notifier<List<DownloadTask>> {
     return const [];
   }
 
-  void enqueue(Song s) {
-    if (state.any((t) => t.song.id == s.id)) return;
-    state = [
-      ...state,
-      DownloadTask(
-        id: 'd${s.id}',
-        song: s,
-        status: DownloadStatus.queued,
-      ),
-    ];
-    _processRealQueue();
+  Future<void> _ensureBackgroundReady() {
+    return _bgInitFuture ??= _initBackground();
   }
 
-  void _processRealQueue() {
-    if (state.any((t) => t.status == DownloadStatus.downloading)) {
-      return;
-    }
-    final nextIndex = state.indexWhere((t) => t.status == DownloadStatus.queued);
-    if (nextIndex < 0) return;
-
-    final task = state[nextIndex];
-    unawaited(_runRealDownload(task));
-  }
-
-  Future<void> _runRealDownload(DownloadTask task) async {
-    final token = CancelToken();
-    _cancelTokens[task.id] = token;
-    _updateTask(task.id, (t) => t.copyWith(status: DownloadStatus.downloading, received: 0, errorMessage: ''));
-
+  Future<void> _initBackground() async {
     try {
       final service = ref.read(audioDownloadServiceProvider);
-      final baseDir = ref.read(storageLocationProvider);
-      final savedPath = await service.downloadSong(
-        task.song,
-        baseStorageDir: baseDir,
-        cancelToken: token,
-        onProgress: (received, total) {
+      await service.initialize(
+        onStatus: (update) => unawaited(_handleStatusUpdate(update)),
+        onProgress: _handleProgressUpdate,
+      );
+      _bgReady = true;
+      await _syncFromDatabase(service);
+    } on MissingPluginException {
+      _bgReady = false;
+    } on UnimplementedError {
+      _bgReady = false;
+    } catch (_) {
+      _bgReady = false;
+    }
+  }
+
+  Future<void> _syncFromDatabase(AudioDownloadService service) async {
+    try {
+      final records = await service.getTrackedRecords();
+      final byId = {for (final r in records) r.taskId: r};
+      var changed = false;
+
+      for (final task in state) {
+        final rec = byId[task.id];
+        if (rec == null) {
+          if (task.status == DownloadStatus.downloading) {
+            _updateTask(
+              task.id,
+              (t) => t.copyWith(
+                status: DownloadStatus.failed,
+                errorMessage: 'Download interrompido.',
+              ),
+              persist: false,
+            );
+            changed = true;
+          }
+          continue;
+        }
+
+        if (rec.status == bg.TaskStatus.complete &&
+            task.status != DownloadStatus.completed) {
+          String? path;
+          try {
+            path = await rec.task.filePath();
+          } catch (_) {}
+          final total =
+              rec.expectedFileSize > 0 ? rec.expectedFileSize : task.total;
           _updateTask(
             task.id,
             (t) => t.copyWith(
-              received: received,
-              total: total > 0 ? total : t.total,
+              status: DownloadStatus.completed,
+              received: total > 0 ? total : t.received,
+              total: total,
+              localPath: path,
             ),
+            persist: false,
           );
-        },
+          ref
+              .read(songsProvider.notifier)
+              .markDownloaded(task.song.id, localPath: path);
+          changed = true;
+        } else if (rec.status == bg.TaskStatus.running &&
+            task.status != DownloadStatus.downloading) {
+          _updateTask(
+            task.id,
+            (t) => t.copyWith(status: DownloadStatus.downloading),
+            persist: false,
+          );
+          changed = true;
+        } else if ((rec.status == bg.TaskStatus.failed ||
+                rec.status == bg.TaskStatus.notFound) &&
+            task.status != DownloadStatus.failed) {
+          _updateTask(
+            task.id,
+            (t) => t.copyWith(
+              status: DownloadStatus.failed,
+              errorMessage: rec.exception?.description ?? 'Falha no download.',
+            ),
+            persist: false,
+          );
+          changed = true;
+        }
+      }
+
+      if (changed) _persist();
+    } catch (_) {}
+  }
+
+  void _persist() {
+    unawaited(ref.read(libraryRepositoryProvider).saveDownloads(state));
+  }
+
+  void enqueue(Song s) {
+    if (s.downloaded) return;
+    final existingIdx = state.indexWhere((t) => t.song.id == s.id);
+    if (existingIdx >= 0) {
+      if (state[existingIdx].status == DownloadStatus.failed) {
+        retry(state[existingIdx].id);
+      }
+      return;
+    }
+    final task = DownloadTask(
+      id: 'd${s.id}',
+      song: s,
+      status: DownloadStatus.queued,
+    );
+    state = [...state, task];
+    _persist();
+    unawaited(_enqueueNative(task));
+  }
+
+  Future<void> _enqueueNative(DownloadTask task) async {
+    if (_preparingIds.contains(task.id)) return;
+    _preparingIds.add(task.id);
+    _canceledBeforeEnqueue.remove(task.id);
+
+    try {
+      await _ensureBackgroundReady();
+      if (_canceledBeforeEnqueue.remove(task.id) ||
+          !state.any((t) => t.id == task.id)) {
+        return;
+      }
+
+      final service = ref.read(audioDownloadServiceProvider);
+      final baseDir = ref.read(storageLocationProvider);
+      final prepared = await service.enqueueBackgroundDownload(
+        task.song,
+        baseStorageDir: baseDir,
       );
 
+      if (_canceledBeforeEnqueue.remove(task.id) ||
+          !state.any((t) => t.id == task.id)) {
+        if (_bgReady) {
+          await service.cancelBackgroundDownload(task.id);
+        }
+        return;
+      }
+
+      if (prepared.expectedBytes > 0) {
+        _updateTask(
+          task.id,
+          (t) => t.copyWith(total: prepared.expectedBytes),
+        );
+      }
+    } on ApiException catch (e) {
       _updateTask(
         task.id,
         (t) => t.copyWith(
-          status: DownloadStatus.completed,
-          received: t.total > 0 ? t.total : t.received,
-          localPath: savedPath,
+          status: DownloadStatus.failed,
+          errorMessage: e.message,
         ),
       );
-      ref.read(songsProvider.notifier).markDownloaded(task.song.id, localPath: savedPath);
-    } on ApiException catch (e) {
-      if (e.code != 'CANCELLED') {
-        _updateTask(
-          task.id,
-          (t) => t.copyWith(status: DownloadStatus.failed, errorMessage: e.message),
-        );
-      }
     } catch (e) {
       _updateTask(
         task.id,
-        (t) => t.copyWith(status: DownloadStatus.failed, errorMessage: e.toString()),
+        (t) => t.copyWith(
+          status: DownloadStatus.failed,
+          errorMessage: e.toString(),
+        ),
       );
     } finally {
-      _cancelTokens.remove(task.id);
-      _processRealQueue();
+      _preparingIds.remove(task.id);
     }
   }
 
-  void _updateTask(String id, DownloadTask Function(DownloadTask) fn) {
-    state = [for (final t in state) if (t.id == id) fn(t) else t];
+  Future<void> _handleStatusUpdate(bg.TaskStatusUpdate update) async {
+    if (_disposed) return;
+    final taskId = update.task.taskId;
+    final idx = state.indexWhere((t) => t.id == taskId);
+    if (idx < 0) return;
+
+    final meta = _decodeMeta(update.task.metaData);
+    final songId = (meta['songId'] as String?) ?? state[idx].song.id;
+    final metaBytes = (meta['expectedBytes'] as num?)?.toInt() ?? 0;
+
+    switch (update.status) {
+      case bg.TaskStatus.enqueued:
+      case bg.TaskStatus.waitingToRetry:
+      case bg.TaskStatus.paused:
+        _updateTask(
+          taskId,
+          (t) => t.copyWith(status: DownloadStatus.queued),
+        );
+      case bg.TaskStatus.running:
+        _updateTask(
+          taskId,
+          (t) => t.copyWith(
+            status: DownloadStatus.downloading,
+            total: t.total > 0 ? t.total : metaBytes,
+            errorMessage: '',
+          ),
+        );
+      case bg.TaskStatus.complete:
+        _updateTask(
+          taskId,
+          (t) {
+            final finalTotal = t.total > 0 ? t.total : metaBytes;
+            return t.copyWith(
+              status: DownloadStatus.completed,
+              received: finalTotal > 0 ? finalTotal : t.received,
+              total: finalTotal,
+            );
+          },
+        );
+        ref.read(songsProvider.notifier).markDownloaded(songId);
+        try {
+          final savedPath = await update.task.filePath();
+          if (_disposed) return;
+          if (savedPath.isNotEmpty) {
+            _updateTask(
+              taskId,
+              (t) => t.copyWith(localPath: savedPath),
+            );
+            ref
+                .read(songsProvider.notifier)
+                .markDownloaded(songId, localPath: savedPath);
+          }
+        } catch (_) {}
+      case bg.TaskStatus.failed:
+      case bg.TaskStatus.notFound:
+        final err = update.exception?.description ??
+            (update.status == bg.TaskStatus.notFound
+                ? 'Stream expirado ou não encontrado (404).'
+                : 'Falha no download.');
+        _updateTask(
+          taskId,
+          (t) => t.copyWith(
+            status: DownloadStatus.failed,
+            errorMessage: err,
+          ),
+        );
+      case bg.TaskStatus.canceled:
+        state = state.where((t) => t.id != taskId).toList();
+        _persist();
+    }
+  }
+
+  void _handleProgressUpdate(bg.TaskProgressUpdate update) {
+    if (update.progress < 0) return;
+    final taskId = update.task.taskId;
+    final idx = state.indexWhere((t) => t.id == taskId);
+    if (idx < 0) return;
+
+    final meta = _decodeMeta(update.task.metaData);
+    final metaBytes = (meta['expectedBytes'] as num?)?.toInt() ?? 0;
+    final current = state[idx];
+    final effectiveTotal = update.hasExpectedFileSize
+        ? update.expectedFileSize
+        : (current.total > 0 ? current.total : metaBytes);
+    final received =
+        effectiveTotal > 0 ? (update.progress * effectiveTotal).round() : 0;
+
+    _updateTask(
+      taskId,
+      (t) => t.copyWith(
+        status: DownloadStatus.downloading,
+        received: received,
+        total: effectiveTotal,
+      ),
+      persist: false,
+    );
+  }
+
+  static Map<String, dynamic> _decodeMeta(String raw) {
+    if (raw.isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is Map<String, dynamic> ? decoded : const {};
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  void _updateTask(
+    String id,
+    DownloadTask Function(DownloadTask) fn, {
+    bool persist = true,
+  }) {
+    if (_disposed) return;
+    state = [
+      for (final t in state)
+        if (t.id == id) fn(t) else t,
+    ];
+    if (persist) _persist();
   }
 
   void retry(String id) {
     final idx = state.indexWhere((t) => t.id == id);
     if (idx < 0) return;
-    _updateTask(id, (t) => t.copyWith(status: DownloadStatus.queued, received: 0, errorMessage: ''));
-    _processRealQueue();
+    _updateTask(
+      id,
+      (t) => t.copyWith(
+        status: DownloadStatus.queued,
+        received: 0,
+        errorMessage: '',
+      ),
+    );
+    unawaited(_enqueueNative(state[idx]));
   }
 
   void remove(String id) {
-    _cancelTokens.remove(id)?.cancel();
+    _canceledBeforeEnqueue.add(id);
+    if (_bgReady) {
+      unawaited(
+        ref.read(audioDownloadServiceProvider).cancelBackgroundDownload(id),
+      );
+    }
     state = state.where((t) => t.id != id).toList();
-    _processRealQueue();
-  }
-}
-final downloadsProvider = NotifierProvider<DownloadsNotifier, List<DownloadTask>>(DownloadsNotifier.new);
-
-// ---- Album zip download ----
-enum AlbumZipPhase { idle, preparing, zipping, done, error }
-
-class AlbumZipState {
-  final AlbumZipPhase phase;
-  final int done, total;
-  const AlbumZipState({this.phase = AlbumZipPhase.idle, this.done = 0, this.total = 0});
-  AlbumZipState copyWith({AlbumZipPhase? phase, int? done}) =>
-      AlbumZipState(phase: phase ?? this.phase, done: done ?? this.done, total: total);
-}
-
-/// One notifier instance per album (keyed by album name) via .family, so
-/// progress for one album never rebuilds another album's screen.
-class AlbumZipNotifier extends FamilyNotifier<AlbumZipState, String> {
-  Timer? _timer;
-  @override
-  AlbumZipState build(String arg) {
-    ref.onDispose(() => _timer?.cancel());
-    return const AlbumZipState();
+    _persist();
   }
 
-  void start(int songCount) {
-    _timer?.cancel();
-    state = AlbumZipState(phase: AlbumZipPhase.preparing, done: 0, total: songCount);
-    var i = 0;
-    _timer = Timer.periodic(const Duration(milliseconds: 450), (t) {
-      i++;
-      if (i <= songCount) {
-        state = state.copyWith(phase: AlbumZipPhase.preparing, done: i);
-      } else if (i == songCount + 1) {
-        state = state.copyWith(phase: AlbumZipPhase.zipping);
-      } else {
-        state = state.copyWith(phase: AlbumZipPhase.done);
-        t.cancel(); // TODO: write real zip via `archive` pkg into storageLocationProvider path
-      }
-    });
+  void clearFinished() {
+    state = state
+        .where((t) =>
+            t.status != DownloadStatus.completed &&
+            t.status != DownloadStatus.failed)
+        .toList();
+    _persist();
   }
-
-  void reset() { _timer?.cancel(); state = const AlbumZipState(); }
 }
-final albumZipProvider = NotifierProvider.family<AlbumZipNotifier, AlbumZipState, String>(AlbumZipNotifier.new);
 
-// ---- Player (fake clock; swap for just_audio) ----
+final downloadsProvider =
+    NotifierProvider<DownloadsNotifier, List<DownloadTask>>(
+  DownloadsNotifier.new,
+);
+
+// ---- Player ----
 class PlayerState {
   final Song? song;
   final List<Song> queue;
   final bool playing;
   final Duration position;
   final double volume;
-  const PlayerState({this.song, this.queue = const [], this.playing = false, this.position = Duration.zero, this.volume = 0.8});
-  PlayerState copyWith({Song? song, List<Song>? queue, bool? playing, Duration? position, double? volume}) => PlayerState(
-      song: song ?? this.song, queue: queue ?? this.queue, playing: playing ?? this.playing,
-      position: position ?? this.position, volume: volume ?? this.volume);
+  const PlayerState({
+    this.song,
+    this.queue = const [],
+    this.playing = false,
+    this.position = Duration.zero,
+    this.volume = 0.8,
+  });
+  PlayerState copyWith({
+    Song? song,
+    List<Song>? queue,
+    bool? playing,
+    Duration? position,
+    double? volume,
+  }) =>
+      PlayerState(
+        song: song ?? this.song,
+        queue: queue ?? this.queue,
+        playing: playing ?? this.playing,
+        position: position ?? this.position,
+        volume: volume ?? this.volume,
+      );
 }
 
 class PlayerNotifier extends Notifier<PlayerState> {
@@ -490,7 +902,12 @@ class PlayerNotifier extends Notifier<PlayerState> {
   }
 
   void play(Song s, List<Song> queue) {
-    state = PlayerState(song: s, queue: queue, playing: true, volume: state.volume);
+    state = PlayerState(
+      song: s,
+      queue: queue,
+      playing: true,
+      volume: state.volume,
+    );
     _start();
   }
 
@@ -500,7 +917,11 @@ class PlayerNotifier extends Notifier<PlayerState> {
       final s = state.song;
       if (s == null) return;
       final next = state.position + const Duration(seconds: 1);
-      next >= s.duration ? skip(1) : state = state.copyWith(position: next);
+      if (s.duration > Duration.zero && next >= s.duration) {
+        skip(1);
+      } else {
+        state = state.copyWith(position: next);
+      }
     });
   }
 
@@ -538,4 +959,6 @@ class PlayerNotifier extends Notifier<PlayerState> {
   void seek(Duration d) => state = state.copyWith(position: d);
   void setVolume(double v) => state = state.copyWith(volume: v);
 }
-final playerProvider = NotifierProvider<PlayerNotifier, PlayerState>(PlayerNotifier.new);
+
+final playerProvider =
+    NotifierProvider<PlayerNotifier, PlayerState>(PlayerNotifier.new);

@@ -1,38 +1,171 @@
+import 'dart:convert';
 import 'dart:io';
 
-import 'package:dio/dio.dart';
+import 'package:background_downloader/background_downloader.dart' as bg;
 
-import '../../core/network/api_client.dart';
 import '../../core/network/api_exception.dart';
 import '../data/matching_repository.dart';
 import '../data/metadata_repository.dart';
 import '../models/models.dart';
 
+class PreparedDownload {
+  final String taskId;
+  final String songId;
+  final String streamUrl;
+  final Map<String, String> headers;
+  final String filename;
+  final String directory;
+  final bg.BaseDirectory baseDirectory;
+  final String displayName;
+  final int expectedBytes;
+
+  const PreparedDownload({
+    required this.taskId,
+    required this.songId,
+    required this.streamUrl,
+    required this.headers,
+    required this.filename,
+    required this.directory,
+    required this.baseDirectory,
+    required this.displayName,
+    required this.expectedBytes,
+  });
+}
+
+abstract class BackgroundDownloaderClient {
+  Future<void> initialize({
+    required String group,
+    required bg.TaskStatusCallback onStatus,
+    required bg.TaskProgressCallback onProgress,
+  });
+
+  Future<List<bg.TaskRecord>> allRecords(String group);
+
+  Future<void> ensureNotificationPermission();
+
+  Future<bool> enqueue(bg.DownloadTask task);
+
+  Future<bool> cancel(String taskId);
+}
+
+class NativeBackgroundDownloaderClient implements BackgroundDownloaderClient {
+  bool _initialized = false;
+
+  @override
+  Future<void> initialize({
+    required String group,
+    required bg.TaskStatusCallback onStatus,
+    required bg.TaskProgressCallback onProgress,
+  }) async {
+    if (_initialized) return;
+    _initialized = true;
+
+    final downloader = bg.FileDownloader();
+    await downloader.configure(
+      globalConfig: [
+        (bg.Config.holdingQueue, (2, 2, null)),
+      ],
+      androidConfig: [
+        (bg.Config.runInForeground, bg.Config.always),
+      ],
+    );
+
+    downloader.configureNotificationForGroup(
+      group,
+      running: const bg.TaskNotification(
+        'Baixando {displayName}',
+        '{progress} · {networkSpeed} · {timeRemaining}',
+      ),
+      complete: const bg.TaskNotification(
+        'Download concluído',
+        '{displayName}',
+      ),
+      error: const bg.TaskNotification(
+        'Erro ao baixar',
+        '{displayName}',
+      ),
+      paused: const bg.TaskNotification(
+        'Download pausado',
+        '{displayName}',
+      ),
+      canceled: const bg.TaskNotification(
+        'Download cancelado',
+        '{displayName}',
+      ),
+      progressBar: true,
+    );
+
+    downloader.registerCallbacks(
+      group: group,
+      taskStatusCallback: onStatus,
+      taskProgressCallback: onProgress,
+    );
+
+    await downloader.trackTasksInGroup(group);
+    await downloader.resumeFromBackground();
+  }
+
+  @override
+  Future<List<bg.TaskRecord>> allRecords(String group) =>
+      bg.FileDownloader().database.allRecords(group: group);
+
+  @override
+  Future<void> ensureNotificationPermission() async {
+    final permissions = bg.FileDownloader().permissions;
+    final status = await permissions.status(bg.PermissionType.notifications);
+    if (status != bg.PermissionStatus.granted) {
+      await permissions.request(bg.PermissionType.notifications);
+    }
+  }
+
+  @override
+  Future<bool> enqueue(bg.DownloadTask task) =>
+      bg.FileDownloader().enqueue(task);
+
+  @override
+  Future<bool> cancel(String taskId) =>
+      bg.FileDownloader().cancelTaskWithId(taskId);
+}
+
 class AudioDownloadService {
-  final ApiClient _client;
+  static const downloadGroup = 'sounddesk_audio';
+
   final MetadataRepository _metadataRepo;
   final MatchingRepository _matchingRepo;
+  final BackgroundDownloaderClient _bgClient;
 
-  const AudioDownloadService({
-    required ApiClient client,
+  AudioDownloadService({
     required MetadataRepository metadataRepo,
     required MatchingRepository matchingRepo,
-  })  : _client = client,
-        _metadataRepo = metadataRepo,
-        _matchingRepo = matchingRepo;
+    BackgroundDownloaderClient? bgClient,
+  })  : _metadataRepo = metadataRepo,
+        _matchingRepo = matchingRepo,
+        _bgClient = bgClient ?? NativeBackgroundDownloaderClient();
 
-  Future<String> downloadSong(
+  Future<void> initialize({
+    required bg.TaskStatusCallback onStatus,
+    required bg.TaskProgressCallback onProgress,
+  }) =>
+      _bgClient.initialize(
+        group: downloadGroup,
+        onStatus: onStatus,
+        onProgress: onProgress,
+      );
+
+  Future<List<bg.TaskRecord>> getTrackedRecords() =>
+      _bgClient.allRecords(downloadGroup);
+
+  Future<PreparedDownload> prepareDownload(
     Song song, {
     required String baseStorageDir,
-    void Function(int received, int total)? onProgress,
-    CancelToken? cancelToken,
   }) async {
     var videoId = song.videoId;
     if (videoId == null || videoId.isEmpty) {
       final match = await _matchingRepo.matchTrack(
         title: song.title,
         artist: song.artist,
-        duration: song.duration.inSeconds > 0 ? song.duration.inSeconds : null,
+        duration:
+            song.duration.inSeconds > 0 ? song.duration.inSeconds : null,
       );
       if (!match.matched || match.videoId == null || match.videoId!.isEmpty) {
         throw const ApiException(
@@ -55,48 +188,78 @@ class AudioDownloadService {
       );
     }
 
-    final targetDir = await _resolveWritableDownloadsDir(baseStorageDir);
-    final ext = (format.ext ?? 'm4a').replaceAll(RegExp(r'[^a-zA-Z0-9]'), '');
-    final fileName = _sanitizeFileName('${song.artist} - ${song.title}.$ext');
-    final filePath = '${targetDir.path}${Platform.pathSeparator}$fileName';
+    final rawExt =
+        (format.ext ?? 'm4a').replaceAll(RegExp(r'[^a-zA-Z0-9]'), '');
+    final ext = rawExt.isEmpty ? 'm4a' : rawExt;
+    final filename = _sanitizeFileName('${song.artist} - ${song.title}.$ext');
+    final (baseDir, directory) = _resolveDestination(baseStorageDir);
 
-    final expectedBytes = format.filesize ?? 0;
-    if (expectedBytes > 0) {
-      onProgress?.call(0, expectedBytes);
-    }
-
-    await _client.downloadFile(
-      format.streamUrl,
-      filePath,
+    return PreparedDownload(
+      taskId: 'd${song.id}',
+      songId: song.id,
+      streamUrl: format.streamUrl,
       headers: format.httpHeaders,
-      cancelToken: cancelToken,
-      onReceiveProgress: (received, total) {
-        final effectiveTotal = total > 0 ? total : expectedBytes;
-        onProgress?.call(received, effectiveTotal);
-      },
+      filename: filename,
+      directory: directory,
+      baseDirectory: baseDir,
+      displayName: '${song.artist} - ${song.title}',
+      expectedBytes: format.filesize ?? 0,
     );
-
-    return filePath;
   }
 
-  Future<Directory> _resolveWritableDownloadsDir(String baseStorageDir) async {
-    final primary = Directory(
-      '$baseStorageDir${Platform.pathSeparator}Downloads',
+  Future<PreparedDownload> enqueueBackgroundDownload(
+    Song song, {
+    required String baseStorageDir,
+  }) async {
+    await _bgClient.ensureNotificationPermission();
+    final prepared = await prepareDownload(
+      song,
+      baseStorageDir: baseStorageDir,
     );
-    try {
-      if (!await primary.exists()) {
-        await primary.create(recursive: true);
-      }
-      return primary;
-    } on FileSystemException {
-      final fallback = Directory(
-        '${Directory.systemTemp.path}${Platform.pathSeparator}SoundDesk${Platform.pathSeparator}Downloads',
+
+    final bgTask = bg.DownloadTask(
+      taskId: prepared.taskId,
+      url: prepared.streamUrl,
+      headers: prepared.headers,
+      filename: prepared.filename,
+      directory: prepared.directory,
+      baseDirectory: prepared.baseDirectory,
+      group: downloadGroup,
+      updates: bg.Updates.statusAndProgress,
+      retries: 2,
+      allowPause: true,
+      displayName: prepared.displayName,
+      metaData: jsonEncode({
+        'songId': prepared.songId,
+        'expectedBytes': prepared.expectedBytes,
+      }),
+    );
+
+    final ok = await _bgClient.enqueue(bgTask);
+    if (!ok) {
+      throw const ApiException(
+        code: 'ENQUEUE_FAILED',
+        message: 'Não foi possível agendar o download em segundo plano.',
       );
-      if (!await fallback.exists()) {
-        await fallback.create(recursive: true);
-      }
-      return fallback;
     }
+    return prepared;
+  }
+
+  Future<bool> cancelBackgroundDownload(String taskId) =>
+      _bgClient.cancel(taskId);
+
+  (bg.BaseDirectory, String) _resolveDestination(String baseStorageDir) {
+    final trimmed = baseStorageDir.trim();
+    if (trimmed.isNotEmpty && trimmed != '/storage/emulated/0/SoundDesk') {
+      return (
+        bg.BaseDirectory.root,
+        '$trimmed${Platform.pathSeparator}Downloads',
+      );
+    }
+    return (
+      bg.BaseDirectory.applicationDocuments,
+      'SoundDesk/Downloads',
+    );
   }
 
   static String _sanitizeFileName(String raw) {
