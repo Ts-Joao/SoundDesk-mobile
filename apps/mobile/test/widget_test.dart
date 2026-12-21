@@ -10,7 +10,7 @@ import 'package:sounddesk_mobile/shared/models/models.dart';
 import 'package:sounddesk_mobile/shared/providers.dart';
 import 'package:sounddesk_mobile/shared/widgets/components.dart';
 
-class TestLibraryRepo implements LibraryRepository {
+class TestLibraryRepo extends LibraryRepository {
   @override
   Future<List<Song>> songs() async => [
         const Song(id: 's1', title: 'Song 1', artist: 'Artist 1', album: 'Album 1', duration: Duration(minutes: 3), downloaded: true),
@@ -41,10 +41,15 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Tocadas recentemente'), findsOneWidget);
+    expect(find.text('Importar do Spotify ou YouTube'), findsOneWidget);
     expect(find.text('Playlists'), findsOneWidget);
     expect(find.text('Song 1'), findsOneWidget);
     expect(find.text('Playlist 1'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Ir para a biblioteca'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text('Ir para a biblioteca'), findsOneWidget);
   });
 

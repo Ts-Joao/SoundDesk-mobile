@@ -1,10 +1,12 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:background_downloader/background_downloader.dart' as bg;
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sounddesk_mobile/core/config/api_config.dart';
 import 'package:sounddesk_mobile/core/network/api_client.dart';
 import 'package:sounddesk_mobile/core/network/api_exception.dart';
@@ -18,6 +20,7 @@ import 'package:sounddesk_mobile/shared/data/metadata_repository.dart';
 import 'package:sounddesk_mobile/shared/data/search_repository.dart';
 import 'package:sounddesk_mobile/shared/models/models.dart';
 import 'package:sounddesk_mobile/shared/providers.dart';
+import 'package:sounddesk_mobile/shared/services/audio_download_service.dart';
 
 typedef AdapterHandler = Future<ResponseBody> Function(RequestOptions options);
 
@@ -52,7 +55,7 @@ ApiClient _makeFakeClient(AdapterHandler handler) {
   return ApiClient(dio: dio);
 }
 
-class _EmptyLibraryRepo implements LibraryRepository {
+class _EmptyLibraryRepo extends LibraryRepository {
   @override
   Future<List<Song>> songs() async => const [];
 
@@ -61,6 +64,44 @@ class _EmptyLibraryRepo implements LibraryRepository {
 
   @override
   Future<List<DownloadTask>> downloads() async => const [];
+}
+
+class _FakeBackgroundDownloaderClient implements BackgroundDownloaderClient {
+  bg.TaskStatusCallback? onStatus;
+  bg.TaskProgressCallback? onProgress;
+  final List<bg.DownloadTask> enqueued = [];
+  final List<String> canceled = [];
+  bool permissionRequested = false;
+
+  @override
+  Future<void> initialize({
+    required String group,
+    required bg.TaskStatusCallback onStatus,
+    required bg.TaskProgressCallback onProgress,
+  }) async {
+    this.onStatus = onStatus;
+    this.onProgress = onProgress;
+  }
+
+  @override
+  Future<List<bg.TaskRecord>> allRecords(String group) async => const [];
+
+  @override
+  Future<void> ensureNotificationPermission() async {
+    permissionRequested = true;
+  }
+
+  @override
+  Future<bool> enqueue(bg.DownloadTask task) async {
+    enqueued.add(task);
+    return true;
+  }
+
+  @override
+  Future<bool> cancel(String taskId) async {
+    canceled.add(taskId);
+    return true;
+  }
 }
 
 void main() {
@@ -273,5 +314,120 @@ void main() {
 
     expect(find.text('Resultados online (YouTube)'), findsOneWidget);
     expect(find.text('Foo Fighters - Everlong'), findsOneWidget);
+  });
+
+  test('Playlists and songs persist across ProviderContainer restarts', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+
+    final container1 = ProviderContainer(
+      overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+    );
+    await container1.read(songsProvider.future);
+    final created = container1.read(playlistsProvider.notifier).create('Treino');
+    container1.read(songsProvider.notifier).addSongs(const [
+      Song(
+        id: 'yt_1',
+        title: 'Musica 1',
+        artist: 'Artista',
+        album: 'Treino',
+        duration: Duration(seconds: 180),
+        downloaded: false,
+        videoId: 'yt_1',
+      ),
+    ]);
+    container1.read(playlistsProvider.notifier).addSong(created.id, 'yt_1');
+    container1.read(playlistsProvider.notifier).rename(created.id, 'Treino Pesado');
+    // Let unawaited SharedPreferences writes complete.
+    await Future<void>.delayed(Duration.zero);
+    container1.dispose();
+
+    final container2 = ProviderContainer(
+      overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+    );
+    addTearDown(container2.dispose);
+    final restoredSongs = await container2.read(songsProvider.future);
+    final restoredPlaylists = container2.read(playlistsProvider);
+
+    expect(restoredSongs.length, 1);
+    expect(restoredSongs.first.title, 'Musica 1');
+    expect(restoredPlaylists.length, 1);
+    expect(restoredPlaylists.first.name, 'Treino Pesado');
+    expect(restoredPlaylists.first.songIds, ['yt_1']);
+
+    container2.read(playlistsProvider.notifier).delete(created.id);
+    await Future<void>.delayed(Duration.zero);
+    expect(container2.read(playlistsProvider), isEmpty);
+  });
+
+  test('DownloadsNotifier enqueues native background task and tracks progress',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final fakeBg = _FakeBackgroundDownloaderClient();
+    final client = _makeFakeClient((options) async {
+      if (options.path == '/metadata/youtube/vid_bg') {
+        return _jsonBody({
+          'video_id': 'vid_bg',
+          'title': 'Song BG',
+          'artist': 'Artist BG',
+          'duration': 200,
+          'source_url': 'https://www.youtube.com/watch?v=vid_bg',
+          'format': {
+            'stream_url': 'https://cdn.example.com/bg.m4a',
+            'ext': 'm4a',
+            'filesize': 4000000,
+            'http_headers': {'User-Agent': 'yt-dlp'},
+          },
+        }, 200);
+      }
+      return _jsonBody({}, 404);
+    });
+
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        apiClientProvider.overrideWithValue(client),
+        backgroundDownloaderClientProvider.overrideWithValue(fakeBg),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    const song = Song(
+      id: 'yt_vid_bg',
+      title: 'Song BG',
+      artist: 'Artist BG',
+      album: 'Album BG',
+      duration: Duration(seconds: 200),
+      downloaded: false,
+      videoId: 'vid_bg',
+    );
+    await container.read(songsProvider.future);
+    container.read(songsProvider.notifier).addSongs([song]);
+
+    container.read(downloadsProvider.notifier).enqueue(song);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(fakeBg.permissionRequested, isTrue);
+    expect(fakeBg.enqueued.length, 1);
+    final bgTask = fakeBg.enqueued.first;
+    expect(bgTask.taskId, 'dyt_vid_bg');
+    expect(bgTask.url, 'https://cdn.example.com/bg.m4a');
+    expect(bgTask.group, AudioDownloadService.downloadGroup);
+    expect(bgTask.displayName, 'Artist BG - Song BG');
+
+    fakeBg.onStatus?.call(bg.TaskStatusUpdate(bgTask, bg.TaskStatus.running));
+    fakeBg.onProgress?.call(bg.TaskProgressUpdate(bgTask, 0.5, 4000000));
+    var current = container.read(downloadsProvider).first;
+    expect(current.status, DownloadStatus.downloading);
+    expect(current.received, 2000000);
+    expect(current.total, 4000000);
+
+    fakeBg.onStatus?.call(bg.TaskStatusUpdate(bgTask, bg.TaskStatus.complete));
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    current = container.read(downloadsProvider).first;
+    expect(current.status, DownloadStatus.completed);
+    final updatedSongs = container.read(songsProvider).requireValue;
+    expect(updatedSongs.first.downloaded, isTrue);
   });
 }
