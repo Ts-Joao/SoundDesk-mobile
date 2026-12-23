@@ -102,6 +102,7 @@ share/python-wheels/
 *.egg-info/
 .installed.cfg
 *.egg
+cookies.txt
 
 # Python Virtual Environments
 .venv/
