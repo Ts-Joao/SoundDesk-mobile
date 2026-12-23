@@ -1,4 +1,9 @@
+import os
 import re
+import shutil
+import tempfile
+from pathlib import Path
+from typing import Optional
 
 import yt_dlp
 
@@ -50,7 +55,19 @@ class MetadataService:
             "socket_timeout": settings.YTDLP_TIMEOUT_SECONDS,
         }
 
+        cookies_src = os.getenv("YTDLP_COOKIES_PATH", "").strip()
+        tmp_cookie_path: Optional[str] = None
+
         try:
+            if cookies_src and Path(cookies_src).is_file():
+                with tempfile.NamedTemporaryFile(
+                    mode="wb", suffix=".txt", delete=False
+                ) as tmp:
+                    tmp_cookie_path = tmp.name
+                shutil.copyfile(cookies_src, tmp_cookie_path)
+                os.chmod(tmp_cookie_path, 0o600)
+                ydl_opts["cookiefile"] = tmp_cookie_path
+
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(watch_url, download=False)
         except Exception as exc:
@@ -62,6 +79,12 @@ class MetadataService:
             raise ExternalServiceException(
                 f"Erro ao obter metadata do YouTube: {exc}"
             ) from exc
+        finally:
+            if tmp_cookie_path and os.path.exists(tmp_cookie_path):
+                try:
+                    os.remove(tmp_cookie_path)
+                except OSError:
+                    pass
 
         if not info or not isinstance(info, dict):
             raise ResourceNotFoundException(
